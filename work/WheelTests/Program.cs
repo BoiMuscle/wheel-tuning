@@ -56,7 +56,8 @@ try
     Check(Path.GetDirectoryName(Open("../unsafe", 3).FilePath) == root, "name stays inside directory");
     foreach (var bad in new [] { paid with { Track = .99f }, paid with { Track = 2.01f },
         paid with { Diameter = .8f }, paid with { Width = .95f }, paid with { Wheelbase = .87f },
-        paid with { Lift = float.NaN }, paid with { Width = float.PositiveInfinity } })
+        paid with { Lift = float.NaN }, paid with { Width = float.PositiveInfinity },
+        paid with { Wheelbase = 1.726f }, paid with { Diameter = 2.801f } })
         Throws<ArgumentOutOfRangeException>(() => presets.Commit("Burro", bad), "invalid purchase");
     Check(presets.Get("Burro") == new WheelSettings(1.4f, 1f, 1f), "invalid purchases rejected");
     presets.Commit("Burro", paid);
@@ -71,13 +72,17 @@ try
     Check(File.ReadAllText(second.FilePath) == previous, "loading v3 never rewrites purchases");
     updated.Commit("Mammoth", paid with { Track = 2f });
     Check(Open("B", 1).Get("Mammoth") == (paid with { Track = 2f }), "200 percent track persisted");
+    var extended = new WheelSettings(2.8f, 1.6f, 1.725f, .30f, 2f);
+    updated.Commit("Burro", extended);
+    Check(Open("B", 1).Get("Burro") == extended, "extended diameter and half-percent wheelbase persist exactly");
+    Check(Open("B", 1).Get("Mammoth") == (paid with { Track = 2f }), "larger Burro setup leaves other vehicles intact");
     Check(Open("A", 1).Get("Burro") == paid, "other profile does not overwrite purchase");
     Check(Open("A", 2).Get("Burro") == stock, "reused slot stays clean");
     restored.Commit("Burro", stock);
     restored.Commit("Mammoth", stock);
     Check(File.ReadAllText(restored.FilePath).Trim() == "{}", "full reset");
     Check(Open("A", 1).Get("Burro") == stock, "legacy cannot override reset");
-    Check(Open("B", 1).Get("Burro").Track == 1.3f, "reset scoped to active profile");
+    Check(Open("B", 1).Get("Burro") == extended, "reset scoped to active profile");
 
     // Occupy the intended destination with a directory to force the final
     // rename to fail, without depending on platform-specific permissions.

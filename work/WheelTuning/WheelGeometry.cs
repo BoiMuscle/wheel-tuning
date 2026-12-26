@@ -20,6 +20,8 @@ internal sealed class WheelGeometry
     private float wheelbase, cachedBase, axleTolerance;
     private float lastSpacing = 1f, lastTrack = 1f, lastLift, lastDiameter = 1f, lastWidth = 1f;
     private bool initialized, hasPhysics, fitting;
+    private bool growing;
+    private WheelHeight requested;
     private string lastLog;
     public string Status { get; private set; } = "Waiting for wheels";
 
@@ -147,7 +149,8 @@ internal sealed class WheelGeometry
         public VPStandardWheelCollider standard;
         public VPFunselektor3DWheelCollider solid;
         public Transform wheel, pivot, trax;
-        public float offsetX, offsetZ, radius, width, inertia;
+        public float offsetX, radius, width, inertia;
+        public FittedAxle axle;
         public Vector3 center, start, right, forward, down;
         public readonly List<ScaledNode> scales = new();
         public Steering.WheelData steering;
@@ -246,7 +249,7 @@ internal sealed class WheelGeometry
         return x >= y && x >= z ? 0 : y >= z ? 1 : 2;
     }
 
-    // Read the exact same anchors as a purchase without registering a stock
+    // Read the exact same anchors as an installation without registering a stock
     // car for fitted-wheel hooks, touching the solver or moving the mounts.
     internal static bool ReadVisuals(GameObject root, WheelGeometry installed, WheelPreview target)
     {
@@ -256,7 +259,7 @@ internal sealed class WheelGeometry
         foreach (var c in source.corners)
         {
             if (!c.wheel || !c.pivot) return false;
-            target.AddWheel(c.wheel, WidthAxis(root.transform, c.wheel), c.offsetX, c.offsetZ, c.radius);
+            target.AddWheel(c.wheel, WidthAxis(root.transform, c.wheel), c.offsetX, c.axle, c.radius);
         }
         return true;
     }
@@ -369,7 +372,7 @@ internal sealed class WheelGeometry
                 right = MathF.Max(right, other.center.x);
             }
             c.offsetX = c.center.x - (left + right) * .5f;
-            c.offsetZ = c.center.z - (minZ + maxZ) * .5f;
+            c.axle = FittedAxle.At(c.center.z, minZ, maxZ);
             if (hasPhysics && steering != null)
                 for (int j = 0; j < steering.Count; ++j)
                 {
@@ -402,7 +405,8 @@ internal sealed class WheelGeometry
         return false;
     }
 
-    public bool Apply(float diameterScale, float widthScale, float wheelbaseScale, float liftMeters, float trackScale)
+    public bool Apply(float diameterScale, float widthScale, float wheelbaseScale, float liftMeters, float trackScale,
+                      bool canSeatBody)
     {
         if (!car || !float.IsFinite(diameterScale) || !float.IsFinite(widthScale) ||
             !float.IsFinite(wheelbaseScale) || !float.IsFinite(liftMeters) ||
@@ -420,10 +424,33 @@ internal sealed class WheelGeometry
             }
             return false;
         }
-        Adjust(Math.Clamp(diameterScale, 1f, 1.40f), Math.Clamp(widthScale, 1f, 1.60f),
-               Math.Clamp(wheelbaseScale, 1f, 1.15f), Math.Clamp(liftMeters, 0f, .30f),
-               Math.Clamp(trackScale, 1f, 2.00f));
+        float diameter = Math.Clamp(diameterScale, 1f, WheelSettings.MaxDiameter);
+        float lift = Math.Clamp(liftMeters, 0f, .30f);
+        requested = new WheelHeight(diameter, lift);
+        var current = new WheelHeight(lastDiameter, lastLift);
+        var body = canSeatBody && hasPhysics && vehicle ? vehicle.cachedRigidbody : null;
+        growing = body && !body.isKinematic && (diameter > lastDiameter || lift > lastLift);
+        if (growing) { diameter = current.Diameter; lift = current.Lift; }
+        Adjust(diameter, Math.Clamp(widthScale, 1f, 1.60f),
+               Math.Clamp(wheelbaseScale, 1f, WheelSettings.MaxWheelbase), lift, Math.Clamp(trackScale, 1f, 2.00f));
         return true;
+    }
+
+    internal WheelSettings CurrentFit(WheelSettings fallback) => initialized ?
+        new WheelSettings(lastDiameter, lastWidth, lastSpacing, lastLift, lastTrack) : fallback;
+
+    // VPP can eject a car if a newly enlarged tire starts below ground.
+    // Let the springs follow the new dimensions. Never move the rigidbody.
+    internal void Advance(float seconds)
+    {
+        if (!growing || fitting || !initialized || !car || !vehicle || !vehicle.initialized) return;
+        var body = vehicle.cachedRigidbody;
+        if (!body || body.isKinematic) return;
+        float radius = 0f;
+        foreach (var c in corners) radius = MathF.Max(radius, c.radius);
+        var next = new WheelHeight(lastDiameter, lastLift).Step(requested, radius, seconds);
+        growing = next != requested;
+        Adjust(next.Diameter, lastWidth, lastSpacing, next.Lift, lastTrack);
     }
 
     private void Resize(float diameter, float width, bool refitted = false)
@@ -450,7 +477,7 @@ internal sealed class WheelGeometry
             {
                 if (!c.pivot) continue;
                 float dx = c.offsetX * (track - 1f);
-                float dz = c.offsetZ * (spacing - 1f);
+                float dz = c.axle.Offset(spacing);
                 Vector3 target = c.start + c.right * dx + c.forward * dz + c.down * lift;
                 if (!Same(c.pivot.localPosition, target)) c.pivot.localPosition = target;
                 if (c.steering != null) c.steering.position = c.steerOrigin + new Vector3(dx, -lift, dz);
@@ -464,6 +491,7 @@ internal sealed class WheelGeometry
         lastSpacing = spacing;
         lastTrack = track;
         lastLift = lift;
+        if (growing) return;
         var first = corners[0];
         Status = hasPhysics && vehicle && vehicle.initialized
             ? $"{vehicle.GetWheelRadius(first.index) * 2f / .0254f:F1}\" diameter  |  {first.ReadWidth() * 100f:F1} cm wide  |  {wheelbase * spacing:F2} m wheelbase"
@@ -483,12 +511,12 @@ internal sealed class WheelGeometry
                 var at = root.InverseTransformPoint(point);
                 front = MathF.Max(front, at.z);
                 rear = MathF.Min(rear, at.z);
-                if (c.offsetZ >= wheelbase * .5f - axleTolerance)
+                if (c.axle.FromMidpoint >= wheelbase * .5f - axleTolerance)
                 {
                     frontLeft = MathF.Min(frontLeft, at.x);
                     frontRight = MathF.Max(frontRight, at.x);
                 }
-                if (c.offsetZ <= -wheelbase * .5f + axleTolerance)
+                if (c.axle.FromMidpoint <= -wheelbase * .5f + axleTolerance)
                 {
                     rearLeft = MathF.Min(rearLeft, at.x);
                     rearRight = MathF.Max(rearRight, at.x);
@@ -503,6 +531,7 @@ internal sealed class WheelGeometry
 
     public void Restore()
     {
+        growing = false;
         if (!initialized) return;
         if (vehicle) activeCars.Remove(vehicle.GetInstanceID());
         if (car) Adjust(1f, 1f, 1f, 0f, 1f);

@@ -15,9 +15,11 @@ internal static class WheelNetwork
 {
     private const string Property = WheelWire.Property;
     private const string TractionProperty = WheelWire.TractionProperty;
-    private readonly record struct Announcement(string Geometry, string Traction);
+    private const string FitmentProperty = WheelWire.FitmentProperty;
+    private readonly record struct Announcement(string Geometry, string Traction, string Fitment);
     private static readonly List<(WheelSeat Seat, string Value)> guests = new();
     private static readonly Dictionary<WheelSeat, string> guestTraction = new();
+    private static readonly Dictionary<WheelSeat, string> guestFitments = new();
     private static readonly Comparison<(WheelSeat Seat, string Value)> Order =
         (a, b) => a.Seat.Owner.CompareTo(b.Seat.Owner);
     private static NetworkRunner runner;
@@ -31,6 +33,7 @@ internal static class WheelNetwork
     internal static string Status { get; private set; } = "Waiting for a vehicle";
     internal static bool CanApplyLocal { get; private set; }
     internal static bool CanAdjustTraction { get; private set; }
+    internal static bool CanExtendFitment => CanApplyLocal && (wire == null || wire.CanExtendFitment);
 
     internal static void Initialize() => Reset();
     internal static void Shutdown() => Reset();
@@ -45,7 +48,7 @@ internal static class WheelNetwork
                 var client = runner._cloudServices?._communicator?.Client;
                 var mine = client?.LocalPlayer;
                 if (mine != null && mine.IsLocal && mine.ActorNumber == self.Actor
-                    && client.InRoom && ReadPair(mine) == written) Write(mine, default);
+                    && client.InRoom && ReadAnnouncement(mine) == written) Write(mine, default);
             }
         }
         catch (Exception ex) { Warn(ex); }
@@ -54,6 +57,7 @@ internal static class WheelNetwork
         self = default;
         guests.Clear();
         guestTraction.Clear();
+        guestFitments.Clear();
         hostOwner = hostActor = 0;
         pollAt = retryAt = 0;
         attempted = written = default;
@@ -69,7 +73,8 @@ internal static class WheelNetwork
     }
 
     private static string Read(Actor actor) => ReadValue(actor, Property);
-    private static Announcement ReadPair(Actor actor) => new(Read(actor), ReadValue(actor, TractionProperty));
+    private static Announcement ReadAnnouncement(Actor actor) =>
+        new(Read(actor), ReadValue(actor, TractionProperty), ReadValue(actor, FitmentProperty));
 
     private static string ReadValue(Actor actor, string property)
     {
@@ -82,10 +87,11 @@ internal static class WheelNetwork
     {
         if (!actor.IsLocal || actor.IsInactive) return false;
         var properties = new PhotonHashtable();
-        // Publish both values in a single actor update. Null withdraws the
-        // companion on legacy hosts and withdraws both when leaving.
+        // A single actor update keeps the legacy projection, exact setup
+        // and grip coherent. Null withdraws unsupported or obsolete values.
         properties[(Il2CppSystem.Object)Property] = value.Geometry == null ? null : (Il2CppSystem.Object)value.Geometry;
         properties[(Il2CppSystem.Object)TractionProperty] = value.Traction == null ? null : (Il2CppSystem.Object)value.Traction;
+        properties[(Il2CppSystem.Object)FitmentProperty] = value.Fitment == null ? null : (Il2CppSystem.Object)value.Fitment;
         return actor.SetCustomProperties(properties, null);
     }
 
@@ -162,6 +168,7 @@ internal static class WheelNetwork
     {
         guests.Clear();
         guestTraction.Clear();
+        guestFitments.Clear();
         if (room.PlayerCount <= 1) return;
         foreach (var player in UnityEngine.Object.FindObjectsOfType<FusionPlayer>())
         {
@@ -170,11 +177,12 @@ internal static class WheelNetwork
             var owner = player.Object.InputAuthority;
             var actor = Resolve(runner, room, owner);
             if (actor == null) continue;
-            var value = ReadPair(actor);
+            var value = ReadAnnouncement(actor);
             if (value.Geometry == null) continue;
             var seat = new WheelSeat(owner.Raw, actor.ActorNumber, player.Object.Id.Raw);
             guests.Add((seat, value.Geometry));
             if (value.Traction != null) guestTraction[seat] = value.Traction;
+            if (value.Fitment != null) guestFitments[seat] = value.Fitment;
         }
         guests.Sort(Order); // enumeration order must never trigger a property write
     }
@@ -261,16 +269,18 @@ internal static class WheelNetwork
             {
                 ReadGuests(room);
                 string geometry = wire.Publish(localValue, guests);
-                desired = new(geometry, wire.PublishTraction(percent, guestTraction));
+                desired = new(geometry, wire.PublishTraction(percent, guestTraction),
+                    wire.PublishFitment(localValue, guestFitments));
             }
             else
             {
-                var snapshot = ReadPair(host);
+                var snapshot = ReadAnnouncement(host);
                 string geometry = wire.Subscribe(localValue, snapshot.Geometry);
-                desired = new(geometry, wire.SubscribeTraction(percent, snapshot.Traction));
+                desired = new(geometry, wire.SubscribeTraction(percent, snapshot.Traction),
+                    wire.SubscribeFitment(localValue, snapshot.Fitment));
             }
 
-            var echoed = ReadPair(mine);
+            var echoed = ReadAnnouncement(mine);
             bool ready = desired != default && echoed == desired;
             if (desired != echoed && (desired != default || written != default)
                 && (desired != attempted || now >= retryAt))
@@ -290,6 +300,7 @@ internal static class WheelNetwork
                 ? observed ? $"Hosting · {wire.PeerCount} synced" : "Hosting · waiting for sync"
                 : !wire.HasHost ? "Compatible host mod not detected · stock wheels"
                 : !CanApplyLocal ? "Waiting for host confirmation"
+                : !CanExtendFitment ? "Co-op · 140% tires / 115% wheelbase max"
                 : $"Co-op connected · {wire.PeerCount} synced";
         }
         catch (Exception ex)

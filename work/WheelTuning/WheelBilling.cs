@@ -4,19 +4,14 @@ using System.Text.Json;
 
 namespace WheelTuning;
 
-internal interface IPebbleWallet
-{
-    int Balance { get; }
-    bool TrySpend(int amount);
-    void Refund(int amount);
-    void Save();
-}
-
+// New fitments write only to the profile. A balance is read solely to settle
+// a receipt left by a version that charged for changes.
 internal sealed class WheelBilling
 {
-    internal const int Price = 50;
+    private const int LegacyPrice = 50;
     private readonly WheelPresets presets;
     private readonly string receipt;
+    private string pendingModel;
     private readonly record struct Order(string Model, int StartingBalance, WheelSettings Before, WheelSettings After);
 
     internal WheelBilling(WheelPresets presets)
@@ -25,72 +20,51 @@ internal sealed class WheelBilling
         receipt = presets.FilePath + ".pending";
     }
 
-    // The game wallet and our per-profile preset are saved by separate systems.
-    // Record the intent before debiting so recovery never has to debit again.
-    internal void Recover(IPebbleWallet wallet)
+    private static bool LegacyFit(WheelSettings value) => value.IsValid &&
+        value.Diameter <= WheelSettings.LegacyMaxDiameter && value.Wheelbase <= WheelSettings.LegacyMaxWheelbase;
+
+    // False means inventory is still loading. Never guess the outcome from an
+    // unrelated balance change or let an old receipt replace a newer fitment.
+    internal bool Recover(Func<int?> readLegacyBalance)
     {
-        ArgumentNullException.ThrowIfNull(wallet);
-        if (!File.Exists(receipt)) return;
+        if (!File.Exists(receipt)) return true;
         var order = JsonSerializer.Deserialize<Order>(File.ReadAllBytes(receipt));
-        if (string.IsNullOrWhiteSpace(order.Model) || !order.Before.IsValid
-            || !order.After.IsValid || order.Before == order.After || order.StartingBalance < Price)
+        if (string.IsNullOrWhiteSpace(order.Model) || !LegacyFit(order.Before) ||
+            !LegacyFit(order.After) || order.Before == order.After || order.StartingBalance < LegacyPrice)
             throw new InvalidDataException("Unreadable pending wheel purchase.");
-        var saved = presets.Get(order.Model);
-        // A purchase can also have completed before just the receipt cleanup failed.
-        if (saved == order.Before && wallet.Balance != order.StartingBalance)
+        pendingModel = order.Model;
+        if (presets.Get(order.Model) == order.Before)
         {
-            if (wallet.Balance != order.StartingBalance - Price)
+            int? balance = readLegacyBalance();
+            if (balance == null) return false;
+            if (balance == order.StartingBalance - LegacyPrice)
+                presets.Commit(order.Model, order.After);
+            else if (balance != order.StartingBalance)
                 throw new InvalidDataException("The pending wheel purchase has an unexpected Pebble balance.");
-            presets.Commit(order.Model, order.After);
         }
-        File.Delete(receipt);
+        RetireReceipt();
+        return true;
     }
 
-    internal bool Purchase(string model, WheelSettings proposed, IPebbleWallet wallet)
+    internal bool Apply(string model, WheelSettings proposed)
     {
-        if (wallet == null || string.IsNullOrWhiteSpace(model) || !proposed.IsValid) return false;
-        Recover(wallet);
-        var existing = presets.Get(model);
-        int balance = wallet.Balance;
-        if (existing == proposed || balance < Price) return false;
-        var order = new Order(model, balance, existing, proposed);
-        Directory.CreateDirectory(Path.GetDirectoryName(receipt)!);
-        string temp = receipt + "." + Guid.NewGuid().ToString("N") + ".tmp";
-        try
+        if (string.IsNullOrWhiteSpace(model) || !proposed.IsValid || presets.Get(model) == proposed)
+            return false;
+        presets.Commit(model, proposed);
+        if (model == pendingModel)
         {
-            using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-            {
-                JsonSerializer.Serialize(file, order);
-                file.Flush(true);
-            }
-            File.Move(temp, receipt);
+            // The driver's explicit choice supersedes this car's old order.
+            // Never discard the order before the replacement is durable.
+            try { RetireReceipt(); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
-        finally { if (File.Exists(temp)) File.Delete(temp); }
-
-        try
-        {
-            if (!wallet.TrySpend(Price))
-            {
-                if (wallet.Balance != balance) throw new IOException("The game could not confirm the payment.");
-                File.Delete(receipt);
-                return false;
-            }
-            if (wallet.Balance != balance - Price) throw new IOException("Unconfirmed Pebble balance.");
-            wallet.Save();
-            presets.Commit(model, proposed);
-        }
-        catch
-        {
-            if (wallet.Balance == balance - Price)
-            {
-                wallet.Refund(Price);
-                wallet.Save();
-            }
-            if (wallet.Balance == balance) File.Delete(receipt);
-            throw;
-        }
-        // The order has been fulfilled. A leftover receipt is harmless on retry.
-        try { File.Delete(receipt); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         return true;
+    }
+
+    private void RetireReceipt()
+    {
+        File.Delete(receipt);
+        pendingModel = null;
     }
 }

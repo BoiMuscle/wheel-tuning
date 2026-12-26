@@ -12,10 +12,12 @@ internal readonly record struct WheelSettings(float Diameter, float Width, float
     float Lift = 0f, float Track = 1f)
 {
     internal static readonly WheelSettings Default = new(1f, 1f, 1f);
+    internal const float LegacyMaxDiameter = 1.4f, MaxDiameter = 2.8f;
+    internal const float LegacyMaxWheelbase = 1.15f, MaxWheelbase = 1.725f;
 
-    internal bool IsValid => Diameter is >= 1f and <= 1.40f
+    internal bool IsValid => Diameter is >= 1f and <= MaxDiameter
                           && Width is >= 1f and <= 1.60f
-                          && Wheelbase is >= 1f and <= 1.15f
+                          && Wheelbase is >= 1f and <= MaxWheelbase
                           && Lift is >= 0f and <= .30f
                           && Track is >= 1f and <= 2f;
 }
@@ -90,7 +92,8 @@ internal sealed class WheelPresets
             if (migrating)
             {
                 // Clamp only dimensions supported by a previous release.
-                if (!(diameter >= .8f && width >= .7f && wheelbase >= .85f && track == 1f)) continue;
+                if (!(diameter is >= .8f and <= WheelSettings.LegacyMaxDiameter && width >= .7f &&
+                      wheelbase is >= .85f and <= WheelSettings.LegacyMaxWheelbase && track == 1f)) continue;
                 diameter = Math.Max(1f, diameter);
                 width = Math.Max(1f, width);
                 wheelbase = Math.Max(1f, wheelbase);
@@ -106,7 +109,7 @@ internal sealed class WheelPresets
 
     internal void Commit(string car, WheelSettings value)
     {
-        if (!loaded) throw new InvalidOperationException("Load the active profile before purchasing.");
+        if (!loaded) throw new InvalidOperationException("Load the active profile before saving a setup.");
         if (string.IsNullOrWhiteSpace(car)) throw new ArgumentException("Missing vehicle.");
         if (!value.IsValid) throw new ArgumentOutOfRangeException(nameof(value));
         if (Get(car) == value) return;

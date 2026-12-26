@@ -71,7 +71,7 @@ internal static class UninstallTests
             Package = Load(args[0]);
             Setup = Load(args[1]);
             Check(Package.GetName().ProcessorArchitecture == ProcessorArchitecture.Amd64, "expected x64 uninstaller");
-            Check(Setup.GetName().Version == new Version(1, 5, 0, 0), "expected 1.5.0 setup");
+            Check(Setup.GetName().Version == new Version(1, 6, 1, 0), "expected 1.6.1 setup");
             Current = Read(Setup.GetManifestResourceStream("WheelTuning.dll"));
             Shop = File.ReadAllBytes(Path.Combine(Root, "TireShop.dll"));
             string previous = Path.Combine(Path.GetDirectoryName(args[1]), "Wheel-Tuning-1.3.0.zip");

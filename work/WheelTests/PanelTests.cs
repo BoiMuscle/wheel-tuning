@@ -8,9 +8,10 @@ internal static class PanelTests
 {
     internal static int Run()
     {
-        int checks = 0, purchases = 0, discards = 0, saves = 0, saved = 0;
-        var panel = new WheelPanel { Pebbles = 100 };
-        panel.TryPurchase = (_, _, _, _, _) => { purchases++; return true; };
+        int checks = 0, applies = 0, discards = 0, saves = 0, saved = 0;
+        var panel = new WheelPanel();
+        var lastApplied = WheelSettings.Default;
+        panel.TryApply = value => { applies++; lastApplied = value; return true; };
         panel.Closed = () => discards++;
         panel.TractionClosed = () =>
         {
@@ -36,7 +37,7 @@ internal static class PanelTests
         void One() => Tick(k => k.digit1Key.wasPressedThisFrame = true);
         void Two() => Tick(k => k.digit2Key.wasPressedThisFrame = true);
         void Right(float seconds = .5f) => Tick(k => k.rightArrowKey.isPressed = true, seconds);
-        void Pay() => Tick(k => k.ctrlKey.isPressed = k.f10Key.wasPressedThisFrame = true);
+        void Apply() => Tick(k => k.ctrlKey.isPressed = k.f10Key.wasPressedThisFrame = true);
         void MouseAt(float x, float y, bool down)
         {
             var mouse = Mouse.current;
@@ -108,8 +109,8 @@ internal static class PanelTests
         Check(panel.TractionPercent == 100, "drag beyond left edge");
         MouseAt(left + 187, y, true);
         MouseAt(left + 187, y, false);
-        Pay();
-        Check(panel.TractionPercent == 150 && purchases == 0 && panel.TractionOpen, "no grip purchase");
+        Apply();
+        Check(panel.TractionPercent == 150 && applies == 0 && panel.TractionOpen, "grip does not apply dimensions");
         Click("Close   [2]");
         panel.CloseTraction();
         Check(saves == 1 && saved == 150 && discards == 0, "mouse close saves once");
@@ -128,17 +129,40 @@ internal static class PanelTests
             "mechanic draft remains separate from installed values");
         Two();
         Check(!panel.IsOpen && panel.TractionOpen && !panel.TryPreview(out _) && discards == 1,
-            "switching to grip cancels unpaid preview");
-        Pay();
+            "switching to grip cancels the unconfirmed preview");
+        Apply();
         Right();
         One();
         Check(!panel.TractionOpen && panel.IsOpen && saved == 102 && saves == 3 && !panel.TryPreview(out _),
             "switching back to mechanic saves grip and starts a clean draft");
-        Check(purchases == 0 && panel.Diameter == 1, "switches never purchase");
+        Check(applies == 0 && panel.Diameter == 1, "switches never apply a draft");
         Right();
-        Pay();
-        Check(purchases == 1 && panel.Diameter == 1.01f && panel.TractionPercent == 102 && !panel.IsOpen,
-            "paid fitment still works independently");
+        Apply();
+        Check(applies == 1 && panel.Diameter == 1.01f && panel.TractionPercent == 102 && !panel.IsOpen,
+            "free fitment works independently");
+        One();
+        Apply();
+        Check(applies == 1 && panel.IsOpen, "unchanged setup cannot be applied again");
+        MouseAt(left + 374, y, true);
+        MouseAt(left + 374, y, false);
+        float axleY = y + 2 * 68;
+        MouseAt(left + 374, axleY, true);
+        MouseAt(left + 374, axleY, false);
+        Check(panel.TryPreview(out draft) && draft.Diameter == 2.8f && draft.Wheelbase == 1.725f,
+            "mouse reaches both exact expanded maxima in preview");
+        Check(GUI.labels.ContainsKey($"{172.5f:0.#}%") && GUI.labels.ContainsKey("280%"),
+            "exact maximum labels");
+        Tick(k => k.leftArrowKey.isPressed = true);
+        Check(panel.TryPreview(out draft) && draft.Wheelbase == 1.72f, "one half-percent wheelbase step");
+        Right();
+        Click("Apply for free   [Ctrl+F10]");
+        Check(applies == 2 && lastApplied == (WheelSettings.Default with { Diameter = 2.8f, Wheelbase = 1.725f }) &&
+            !panel.IsOpen, "free apply receives both exact previewed maxima");
+        One();
+        Check(panel.Wheelbase == 1.725f && !panel.TryPreview(out _), "reopened panel keeps fractional wheelbase");
+        Tick(k => k.homeKey.wasPressedThisFrame = true);
+        Apply();
+        Check(applies == 3 && lastApplied == WheelSettings.Default, "free stock reset");
         Two();
         MouseAt(left + 374, y, true);
         panel.TractionAvailable = false;

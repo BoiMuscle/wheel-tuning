@@ -44,7 +44,7 @@ internal sealed class WheelPreview
         }
     }
 
-    private readonly List<(Pose Mesh, int Axis, float X, float Z, float Radius)> wheels = new();
+    private readonly List<(Pose Mesh, int Axis, float X, FittedAxle Axle, float Radius)> wheels = new();
     private readonly List<Pose> body = new();
     private GameObject car;
     private WheelGeometry geometry;
@@ -56,9 +56,9 @@ internal sealed class WheelPreview
     internal Transform Body { get; private set; }
     internal float BodyOffset { get; private set; }
 
-    internal void AddWheel(Transform node, int axis, float x, float z, float radius)
+    internal void AddWheel(Transform node, int axis, float x, FittedAxle axle, float radius)
     {
-        wheels.Add((new Pose(node), axis, x, z, radius));
+        wheels.Add((new Pose(node), axis, x, axle, radius));
     }
 
     // Some input-owning co-op guests receive a visual proxy without a
@@ -133,10 +133,13 @@ internal sealed class WheelPreview
     internal bool Show(GameObject root, WheelGeometry installed, PreviewFit fit)
     {
         RestoreFrame();
+        // The chosen preset is saved immediately. During a gradual increase,
+        // compare a reopened draft to the wheels as currently simulated.
+        if (installed != null) fit = fit with { Installed = installed.CurrentFit(fit.Installed) };
         if (!root || !fit.Visible) { Cancel(); return false; }
         if ((!car || car != root || geometry != installed ||
              wheels.Exists(w => !w.Mesh.Node) || body.Exists(p => !p.Node)) &&
-            !Capture(root, installed, fit.Paid.Diameter)) return false;
+            !Capture(root, installed, fit.Installed.Diameter)) return false;
         var frame = root.transform;
         Draft = fit.Draft;
         BodyOffset = fit.BodyRise(meanRadius);
@@ -144,7 +147,7 @@ internal sealed class WheelPreview
         foreach (var wheel in wheels)
         {
             wheel.Mesh.Move(frame.TransformVector(new Vector3(fit.Lateral(wheel.X),
-                fit.WheelRise(wheel.Radius), fit.Longitudinal(wheel.Z))));
+                fit.WheelRise(wheel.Radius), fit.Longitudinal(wheel.Axle))));
             wheel.Mesh.Scale(wheel.Axis, fit.DiameterRatio, fit.WidthRatio);
         }
         if (BodyOffset != 0f)

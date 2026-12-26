@@ -4,7 +4,9 @@
 
 Open **Releases** and choose the release marked **Latest**. Download **Install-Wheel-Tuning.cmd**, close the game and double-click the file. Keep this script. Running it again installs the newest stable deployment. It finds your Steam installation, verifies the updater and release, and backs up an older mod before replacing it. For a private repository, each player needs repository read access and a GitHub CLI login on their PC.
 
-Press **2** anywhere in the driving view to adjust tire traction from **100% to 200%**. Drag the slider for an immediate change, press **Home** for normal grip, and press **2** again to close. The setting is free and carries over to your next drive. For wheel dimensions and ride height, park on the mechanic’s blue tarp and press **1**. Applying those five settings costs 50 Pebbles. Use the same version on both PCs and enable **Allow Mods** for co-op. [Player guide](work/WheelTuning/README.md) · [Traction measurements](work/WheelTuning/TRACTION.md)
+Park on the mechanic’s blue tarp and press **1** to preview and apply wheel changes for free. Tire diameter goes up to **280%** of the fitted size. Wheelbase goes up to **172.5%** of the original span. Above 115%, the extra length extends behind the front axle. For co-op, update both PCs and enable **Allow Mods** in the lobby.
+
+Press **2** anywhere in the driving view to adjust tire traction from **100% to 200%**. Drag for an immediate change, press **Home** for normal grip, and press **2** again to close and save. [Player guide](work/WheelTuning/README.md) · [Traction measurements](work/WheelTuning/TRACTION.md)
 
 ## Develop on a branch
 
