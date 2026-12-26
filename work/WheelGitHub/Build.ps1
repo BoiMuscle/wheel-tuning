@@ -21,7 +21,7 @@ foreach ($tool in 'Update','Publish') {
     $dest=Join-Path $build "Wheel-Tuning-$tool.exe"
     $manifest=Join-Path $build "$tool.manifest"
     $base=[IO.File]::ReadAllText((Join-Path $shared 'setup.manifest'))
-    [IO.File]::WriteAllText($manifest, $base.Replace('WheelTuning.Setup',"WheelTuning.$tool").Replace('1.7.0.0','1.0.0.0'))
+    [IO.File]::WriteAllText($manifest, $base.Replace('WheelTuning.Setup',"WheelTuning.$tool").Replace('1.8.0.0','1.0.0.0'))
     $options=@('/nologo','/langversion:5','/target:winexe','/platform:x64','/optimize+','/warnaserror+','/utf8output',
         '/r:System.IO.Compression.dll','/r:System.Windows.Forms.dll','/r:System.Drawing.dll',
         "/out:$dest","/resource:$anchor,release-public.xml","/win32manifest:$manifest","/win32icon:$shared\wheel.ico")

@@ -33,14 +33,17 @@ internal sealed class WheelWire
     // bits. Give travel its own opt-in, reusing the same percent codec.
     internal const string TravelProperty = "wheelTuning.travel.v1";
     private const string TravelSnapshot = "S1", TravelOffer = "W1";
+    internal const string PowerProperty = "wheelTuning.power.v1";
+    private const string PowerSnapshot = "P1", PowerOffer = "E1";
     private const int PercentSize = 34; // owner, actor, car, nonce, 1-byte percent
     private readonly record struct Entry(WheelSeat Seat, uint Generation, ulong Dimensions);
     private readonly Dictionary<int, Entry> active = new();
     private readonly Dictionary<int, ulong> fitments = new();
     private readonly Dictionary<int, int> grip = new();
     private readonly Dictionary<int, int> travel = new();
+    private readonly Dictionary<int, int> power = new();
     private readonly StringBuilder buffer = new();
-    private string cached, cachedGrip, cachedFitment, cachedTravel;
+    private string cached, cachedGrip, cachedFitment, cachedTravel, cachedPower;
     private readonly uint generation;
     private readonly WheelSeat self;
     private readonly int hostOwner, hostActor;
@@ -50,6 +53,7 @@ internal sealed class WheelWire
     internal bool CanExtendFitment => IsHost || (CanApplyLocal && fitments.ContainsKey(self.Owner));
     internal bool CanAdjustTraction => IsHost || (CanApplyLocal && grip.ContainsKey(self.Owner));
     internal bool CanAdjustTravel => IsHost || (CanApplyLocal && travel.ContainsKey(self.Owner));
+    internal bool CanAdjustPower => IsHost || (CanApplyLocal && power.ContainsKey(self.Owner));
     internal int PeerCount => active.Count - (active.ContainsKey(self.Owner) ? 1 : 0);
 
     internal WheelWire(WheelSeat local, int host, int actor, uint nonce)
@@ -69,8 +73,8 @@ internal sealed class WheelWire
             Wheelbase = MathF.Min(value.Wheelbase, WheelSettings.LegacyMaxWheelbase) };
     }
 
-    // Preserve the original five geometry fields exactly. Suspension travel
-    // is negotiated separately, so decoding these bytes always gives 100%.
+    // Preserve the original five geometry fields exactly. Travel and power
+    // are negotiated separately, so decoding these bytes gives 100% for both.
     internal static ulong Pack(WheelSettings value)
     {
         if (!value.IsValid) throw new ArgumentOutOfRangeException(nameof(value));
@@ -155,6 +159,7 @@ internal sealed class WheelWire
         fitments.Clear();
         grip.Clear();
         travel.Clear();
+        power.Clear();
         var mine = new Entry(self, generation, Pack(LegacyFitment(local)));
         active.Add(self.Owner, mine);
         buffer.Clear().Append(Snapshot);
@@ -185,6 +190,7 @@ internal sealed class WheelWire
         fitments.Clear();
         grip.Clear();
         travel.Clear();
+        power.Clear();
         if (snapshot == null || snapshot.Length < Header + Size || snapshot.Length > Header + Limit * Size
             || (snapshot.Length - Header) % Size != 0 || !snapshot.StartsWith(Snapshot, StringComparison.Ordinal)
             || snapshot.Contains('\0')
@@ -214,6 +220,8 @@ internal sealed class WheelWire
             ? full : row.Dimensions, out settings)) return false;
         if (CanAdjustTravel && travel.TryGetValue(owner, out var percent))
             settings = settings with { Travel = percent / 100f };
+        if (CanAdjustPower && power.TryGetValue(owner, out var engine))
+            settings = settings with { Power = engine / 100f };
         return true;
     }
 
@@ -288,17 +296,23 @@ internal sealed class WheelWire
     internal string SubscribeTraction(int percent, string snapshot) =>
         SubscribePercent(percent, snapshot, GripSnapshot, GripOffer, grip, ref cachedGrip);
 
-    private static int TravelPercent(WheelSettings local)
+    private static int SettingPercent(WheelSettings local, float multiplier)
     {
         if (!local.IsValid) throw new ArgumentOutOfRangeException(nameof(local));
-        return (int)MathF.Round(local.Travel * 100f);
+        return (int)MathF.Round(multiplier * 100f);
     }
 
     internal string PublishTravel(WheelSettings local, IReadOnlyDictionary<WheelSeat, string> guests) =>
-        PublishPercent(TravelPercent(local), guests, TravelSnapshot, TravelOffer, travel, ref cachedTravel);
+        PublishPercent(SettingPercent(local, local.Travel), guests, TravelSnapshot, TravelOffer, travel, ref cachedTravel);
 
     internal string SubscribeTravel(WheelSettings local, string snapshot) =>
-        SubscribePercent(TravelPercent(local), snapshot, TravelSnapshot, TravelOffer, travel, ref cachedTravel);
+        SubscribePercent(SettingPercent(local, local.Travel), snapshot, TravelSnapshot, TravelOffer, travel, ref cachedTravel);
+
+    internal string PublishPower(WheelSettings local, IReadOnlyDictionary<WheelSeat, string> guests) =>
+        PublishPercent(SettingPercent(local, local.Power), guests, PowerSnapshot, PowerOffer, power, ref cachedPower);
+
+    internal string SubscribePower(WheelSettings local, string snapshot) =>
+        SubscribePercent(SettingPercent(local, local.Power), snapshot, PowerSnapshot, PowerOffer, power, ref cachedPower);
 
     // Call after Publish. Each companion comes from the same actor as an
     // accepted geometry offer. A bad companion only affects its own channel.

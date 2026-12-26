@@ -17,11 +17,13 @@ internal static class WheelNetwork
     private const string TractionProperty = WheelWire.TractionProperty;
     private const string FitmentProperty = WheelWire.FitmentProperty;
     private const string TravelProperty = WheelWire.TravelProperty;
-    private readonly record struct Announcement(string Geometry, string Traction, string Fitment, string Travel);
+    private const string PowerProperty = WheelWire.PowerProperty;
+    private readonly record struct Announcement(string Geometry, string Traction, string Fitment, string Travel, string Power);
     private static readonly List<(WheelSeat Seat, string Value)> guests = new();
     private static readonly Dictionary<WheelSeat, string> guestTraction = new();
     private static readonly Dictionary<WheelSeat, string> guestFitments = new();
     private static readonly Dictionary<WheelSeat, string> guestTravel = new();
+    private static readonly Dictionary<WheelSeat, string> guestPower = new();
     private static readonly Comparison<(WheelSeat Seat, string Value)> Order =
         (a, b) => a.Seat.Owner.CompareTo(b.Seat.Owner);
     private static NetworkRunner runner;
@@ -37,6 +39,7 @@ internal static class WheelNetwork
     internal static bool CanAdjustTraction { get; private set; }
     internal static bool CanExtendFitment => CanApplyLocal && (wire == null || wire.CanExtendFitment);
     internal static bool CanAdjustTravel => CanApplyLocal && (wire == null || wire.CanAdjustTravel);
+    internal static bool CanAdjustPower => CanApplyLocal && (wire == null || wire.CanAdjustPower);
 
     internal static void Initialize() => Reset();
     internal static void Shutdown() => Reset();
@@ -62,6 +65,7 @@ internal static class WheelNetwork
         guestTraction.Clear();
         guestFitments.Clear();
         guestTravel.Clear();
+        guestPower.Clear();
         hostOwner = hostActor = 0;
         pollAt = retryAt = 0;
         attempted = written = default;
@@ -79,7 +83,7 @@ internal static class WheelNetwork
     private static string Read(Actor actor) => ReadValue(actor, Property);
     private static Announcement ReadAnnouncement(Actor actor) =>
         new(Read(actor), ReadValue(actor, TractionProperty), ReadValue(actor, FitmentProperty),
-            ReadValue(actor, TravelProperty));
+            ReadValue(actor, TravelProperty), ReadValue(actor, PowerProperty));
 
     private static string ReadValue(Actor actor, string property)
     {
@@ -92,12 +96,13 @@ internal static class WheelNetwork
     {
         if (!actor.IsLocal || actor.IsInactive) return false;
         var properties = new PhotonHashtable();
-        // One actor update keeps the legacy projection, exact setup, grip
-        // and travel coherent. Null withdraws unsupported or obsolete values.
+        // A single actor update keeps all properties coherent. Null withdraws
+        // unsupported or obsolete values on older hosts or when leaving.
         properties[(Il2CppSystem.Object)Property] = value.Geometry == null ? null : (Il2CppSystem.Object)value.Geometry;
         properties[(Il2CppSystem.Object)TractionProperty] = value.Traction == null ? null : (Il2CppSystem.Object)value.Traction;
         properties[(Il2CppSystem.Object)FitmentProperty] = value.Fitment == null ? null : (Il2CppSystem.Object)value.Fitment;
         properties[(Il2CppSystem.Object)TravelProperty] = value.Travel == null ? null : (Il2CppSystem.Object)value.Travel;
+        properties[(Il2CppSystem.Object)PowerProperty] = value.Power == null ? null : (Il2CppSystem.Object)value.Power;
         return actor.SetCustomProperties(properties, null);
     }
 
@@ -176,6 +181,7 @@ internal static class WheelNetwork
         guestTraction.Clear();
         guestFitments.Clear();
         guestTravel.Clear();
+        guestPower.Clear();
         if (room.PlayerCount <= 1) return;
         foreach (var player in UnityEngine.Object.FindObjectsOfType<FusionPlayer>())
         {
@@ -191,6 +197,7 @@ internal static class WheelNetwork
             if (value.Traction != null) guestTraction[seat] = value.Traction;
             if (value.Fitment != null) guestFitments[seat] = value.Fitment;
             if (value.Travel != null) guestTravel[seat] = value.Travel;
+            if (value.Power != null) guestPower[seat] = value.Power;
         }
         guests.Sort(Order); // enumeration order must never trigger a property write
     }
@@ -276,14 +283,16 @@ internal static class WheelNetwork
                 ReadGuests(room);
                 string geometry = wire.Publish(localValue, guests);
                 desired = new(geometry, wire.PublishTraction(tractionPercent, guestTraction),
-                    wire.PublishFitment(localValue, guestFitments), wire.PublishTravel(localValue, guestTravel));
+                    wire.PublishFitment(localValue, guestFitments), wire.PublishTravel(localValue, guestTravel),
+                    wire.PublishPower(localValue, guestPower));
             }
             else
             {
                 var snapshot = ReadAnnouncement(host);
                 string geometry = wire.Subscribe(localValue, snapshot.Geometry);
                 desired = new(geometry, wire.SubscribeTraction(tractionPercent, snapshot.Traction),
-                    wire.SubscribeFitment(localValue, snapshot.Fitment), wire.SubscribeTravel(localValue, snapshot.Travel));
+                    wire.SubscribeFitment(localValue, snapshot.Fitment), wire.SubscribeTravel(localValue, snapshot.Travel),
+                    wire.SubscribePower(localValue, snapshot.Power));
             }
 
             var echoed = ReadAnnouncement(mine);
@@ -308,6 +317,7 @@ internal static class WheelNetwork
                 : !CanApplyLocal ? "Waiting for host confirmation"
                 : !CanExtendFitment ? "Co-op · 140% tires / 115% wheelbase max"
                 : !CanAdjustTravel ? "Co-op · stock suspension travel"
+                : !CanAdjustPower ? "Co-op · stock engine power"
                 : $"Co-op connected · {wire.PeerCount} synced";
         }
         catch (Exception ex)

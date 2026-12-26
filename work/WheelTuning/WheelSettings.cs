@@ -9,21 +9,23 @@ using System.Text.Json;
 namespace WheelTuning;
 
 internal readonly record struct WheelSettings(float Diameter, float Width, float Wheelbase,
-    float Lift = 0f, float Track = 1f, float Travel = 1f)
+    float Lift = 0f, float Track = 1f, float Travel = 1f, float Power = 1f)
 {
     internal static readonly WheelSettings Default = new(1f, 1f, 1f);
     internal const float LegacyMaxDiameter = 1.4f, MaxDiameter = 2.8f;
     internal const float LegacyMaxWheelbase = 1.15f, MaxWheelbase = 1.725f;
     internal const float MaxTravel = 2f;
+    internal const float MaxPower = 2f;
 
     internal bool IsValid => Diameter is >= 1f and <= MaxDiameter
                           && Width is >= 1f and <= 1.60f
                           && Wheelbase is >= 1f and <= MaxWheelbase
                           && Lift is >= 0f and <= .30f
                           && Track is >= 1f and <= 2f
-                          && Travel is >= 1f and <= MaxTravel;
+                          && Travel is >= 1f and <= MaxTravel
+                          && Power is >= 1f and <= MaxPower;
 
-    // The v3 profile and interrupted orders both predate suspension travel.
+    // Early v3 profiles and interrupted orders predate travel and engine power.
     // Default only an absent field. A present zero, null or malformed value
     // is invalid and must not be mistaken for an old save.
     internal static WheelSettings Read(JsonElement obj, bool migrating = false)
@@ -39,16 +41,18 @@ internal readonly record struct WheelSettings(float Diameter, float Width, float
         float lift = Number("Lift", migrating ? 0f : float.NaN);
         float track = Number("Track", migrating ? 1f : float.NaN);
         float travel = Number("Travel", 1f);
+        float power = Number("Power", 1f);
         if (migrating)
         {
             // Only global presets supported dimensions below stock.
             if (!(diameter is >= .8f and <= LegacyMaxDiameter && width >= .7f &&
-                  wheelbase is >= .85f and <= LegacyMaxWheelbase && track == 1f && travel == 1f)) return default;
+                  wheelbase is >= .85f and <= LegacyMaxWheelbase &&
+                  track == 1f && travel == 1f && power == 1f)) return default;
             diameter = Math.Max(1f, diameter);
             width = Math.Max(1f, width);
             wheelbase = Math.Max(1f, wheelbase);
         }
-        return new WheelSettings(diameter, width, wheelbase, lift, track, travel);
+        return new WheelSettings(diameter, width, wheelbase, lift, track, travel, power);
     }
 }
 

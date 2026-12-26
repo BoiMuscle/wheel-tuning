@@ -62,12 +62,12 @@ internal static class BillingTests
         const string car = "Burro";
         var stock = WheelSettings.Default;
         var previous = new WheelSettings(1.40f, 1.60f, 1.15f, .30f, 2f);
-        var extended = new WheelSettings(2.80f, 1.60f, 1.725f, .30f, 2f, 2f);
+        var extended = new WheelSettings(2.80f, 1.60f, 1.725f, .30f, 2f, 2f, 2f);
         InProfile((root, presets, billing) =>
         {
             Check(billing.Recover(NoInventoryRead), "no wallet needed for a new profile");
             Check(!billing.Apply(car, stock) && !File.Exists(presets.FilePath), "unchanged stock is a no-op");
-            Check(billing.Apply(car, extended), "all six dimensions apply together without a wallet");
+            Check(billing.Apply(car, extended), "all seven settings apply together without a wallet");
             Check(presets.Get(car) == extended && Load(root).Get(car) == extended, "extended fit persisted");
             Check(!billing.Apply(car, extended), "repeated apply is a no-op");
             Check(Directory.GetFiles(root).Length == 1, "only the profile is written");
@@ -95,6 +95,7 @@ internal static class BillingTests
                 extended with { Lift = -.01f }, extended with { Diameter = 2.801f }, extended with { Width = 1.61f },
                 extended with { Wheelbase = 1.726f }, extended with { Track = 2.01f }, extended with { Lift = .31f },
                 extended with { Travel = 0f }, extended with { Travel = 2.01f }, extended with { Travel = float.NaN },
+                extended with { Power = .99f }, extended with { Power = 2.01f }, extended with { Power = float.NaN },
                 extended with { Track = float.NaN }, extended with { Lift = float.PositiveInfinity } })
                 Check(!billing.Apply(car, bad), "invalid dimensions rejected");
             Check(presets.Get(car) == stock && !File.Exists(presets.FilePath), "invalid input leaves profile unchanged");
@@ -131,7 +132,7 @@ internal static class BillingTests
                 Check(billing.Apply(car, extended), "a zero balance does not block the next free apply");
             });
         }
-        foreach (var saved in new[] { previous, extended, stock with { Travel = 1.25f } })
+        foreach (var saved in new[] { previous, extended, stock with { Travel = 1.25f }, stock with { Power = 1.5f } })
         {
             InProfile((root, presets, billing) =>
             {
@@ -202,6 +203,15 @@ internal static class BillingTests
                 }));
                 Reject<InvalidDataException>(() => billing.Recover(NoInventoryRead),
                     "old purchase cannot install a forged travel value");
+            }
+            foreach (float power in new[] { 0f, 1.5f, 2f })
+            {
+                File.WriteAllText(corrupt, JsonSerializer.Serialize(new
+                {
+                    Model = car, StartingBalance = 50, Before = stock, After = previous with { Power = power }
+                }));
+                Reject<InvalidDataException>(() => billing.Recover(NoInventoryRead),
+                    "old purchase cannot install a forged power value");
             }
             File.WriteAllText(corrupt, "{");
             Reject<JsonException>(() => billing.Recover(NoInventoryRead), "malformed receipt");
