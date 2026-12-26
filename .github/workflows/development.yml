@@ -1,0 +1,29 @@
+name: Development build
+on:
+  push:
+    branches-ignore: [master]
+permissions:
+  contents: read
+jobs:
+  test:
+    if: github.event.deleted != true
+    uses: ./.github/workflows/validate.yml
+  prerelease:
+    name: Publish tested development build
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: preview-release-${{ github.sha }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Publish prerelease for this commit
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: ./.github/scripts/Publish-Development.ps1

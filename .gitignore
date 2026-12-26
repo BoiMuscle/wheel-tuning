@@ -1,0 +1,11 @@
+**/bin/
+**/obj/
+**/build/
+**/qa-*/
+**/run-*/
+outputs/
+work/WheelSetup/payload/*.zip
+*.user
+*.log
+.vs/
+.dotnet/

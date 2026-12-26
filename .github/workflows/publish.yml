@@ -1,0 +1,44 @@
+name: Publish Wheel Tuning
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - 'channel/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    if: github.ref == 'refs/heads/master' && github.event.repository.default_branch == 'master' && github.event.deleted != true
+    uses: ./.github/workflows/validate.yml
+
+  publish:
+    needs: regression
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: wheel-tuning-stable
+      cancel-in-progress: false
+    permissions:
+      contents: write
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out the triggering commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Verify the signed release and updater
+        run: ./.github/scripts/Verify-Channel.ps1
+
+      - name: Publish the verified release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: ./.github/scripts/Publish-Release.ps1

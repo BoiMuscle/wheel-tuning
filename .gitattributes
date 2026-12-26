@@ -1,0 +1,12 @@
+* text=auto
+.gitattributes text eol=lf
+.github/workflows/*.yml text eol=lf
+.github/scripts/*.ps1 text eol=lf
+.github/scripts/*.cmd text eol=lf
+.github/release-public.xml -text
+.github/updater.sha256 -text
+channel/HEAD.txt -text
+work/WheelUninstall/WheelPayload.tsv -text
+*.exe binary
+*.ico binary
+*.zip binary

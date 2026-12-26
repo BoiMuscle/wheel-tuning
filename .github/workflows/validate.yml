@@ -1,0 +1,26 @@
+name: Wheel Tuning CI
+on:
+  pull_request:
+    branches: [master]
+  workflow_call:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  regression:
+    name: Wheel Tuning regression
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: 6.0.428
+      - name: Verify signed candidate and run Windows regressions
+        shell: pwsh
+        env:
+          WHEEL_BASE_COMMIT: ${{ github.event.pull_request.base.sha }}
+        run: ./.github/scripts/Test-ProjectCI.ps1
