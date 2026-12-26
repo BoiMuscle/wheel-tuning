@@ -27,8 +27,8 @@ internal static class WireTests
             Check(WheelWire.Decode(WheelWire.Pack(tune), out var result) && result == tune, "track range");
         }
         ulong Replace(ulong n, int shift, ulong field) => (n & ~(0xfffUL << shift)) | (field << shift);
-        foreach (var (shift, bad) in new [] { (0, 999), (0, 1401), (12, 999), (12, 1601),
-            (24, 999), (24, 1151), (36, 301), (48, 999), (48, 2001), (60, 1) })
+        foreach (var (shift, bad) in new [] { (0, 999), (0, 2801), (12, 999), (12, 1601),
+            (24, 999), (24, 1726), (36, 301), (48, 999), (48, 2001), (60, 1) })
             Check(!WheelWire.Decode(Replace(WheelWire.Pack(h), shift, (ulong)bad), out _), "invalid field");
         Check(!WheelWire.Decode(0, out _), "missing fields");
         Check(!WheelWire.Decode(ulong.MaxValue, out _), "invalid settings");
@@ -36,6 +36,7 @@ internal static class WireTests
         foreach (var invalid in new [] { stock with { Lift = -.0001f }, stock with { Lift = .3001f },
             stock with { Lift = float.PositiveInfinity }, stock with { Lift = float.NaN },
             stock with { Diameter = .9999f }, stock with { Width = .9999f }, stock with { Wheelbase = .9999f },
+            stock with { Diameter = 2.8001f }, stock with { Wheelbase = 1.7251f },
             stock with { Track = .9999f }, stock with { Track = 2.0001f }, stock with { Track = float.NaN } })
         {
             bool rejected = false;
@@ -66,6 +67,8 @@ internal static class WireTests
         Check(guest.Subscribe(a, "H3" + BadField(start,48,1300)[2..]) == null && !guest.CanApplyLocal,
             "v3 hosts never receive an incompatible offer");
         Check(guest.Subscribe(a, BadField(start,36,301)) == null, "reject host lift of 301 mm");
+        Check(guest.Subscribe(a, BadField(start,0,1401)) == null, "oversized diameter cannot enter H4");
+        Check(guest.Subscribe(a, BadField(start,24,1151)) == null, "oversized wheelbase cannot enter H4");
         Check(guest.Subscribe(a, BadField(start,48,999)) == null, "reject below-stock track");
         Check(guest.Subscribe(a, BadField(start,48,2001)) == null, "reject over-limit track");
         Check(guest.Subscribe(a, start[..^1]) == null, "truncated snapshot");
@@ -83,7 +86,7 @@ internal static class WireTests
         foreach (var malformed in new [] { offer[..^1], offer + offer, start, offer[..^8] + "FFFFFFFF",
             "C400000000" + offer[10..], offer[..^8] + "NoNumber", V1(offer), V2(offer), "C2" + offer[2..],
             "C3" + BadField(offer,48,1300)[2..], BadField(offer,36,301), BadField(offer,48,2001),
-            BadField(offer,48,999), BadField(offer,0,999),
+            BadField(offer,48,999), BadField(offer,0,999), BadField(offer,0,1401), BadField(offer,24,1151),
             offer[..^1] + "\0" })
         {
             roster.Add((seatA, malformed));
@@ -268,6 +271,125 @@ internal static class WireTests
             "new host session rejects prior offers and acknowledgements");
         Check(migrated.SubscribeTraction(100,three) == null && !migrated.CanAdjustTraction,
             "old host cannot authorize traction after migration");
+        ExtendedFitment(Check);
         return checks;
+    }
+
+    private static void ExtendedFitment(Action<bool, string> check)
+    {
+        var h = new WheelSeat(8,1,90);
+        var a = new WheelSeat(5,9,95);
+        var b = new WheelSeat(3,7,96);
+        var host = new WheelWire(h,8,1,123);
+        var guest = new WheelWire(a,8,1,456);
+        var old = new WheelWire(b,8,1,789); // deliberately limited to v4 + grip
+        var stock = WheelSettings.Default;
+        var max = new WheelSettings(2.8f, 1.6f, 1.725f, .3f, 2f);
+        var capped = max with { Diameter = 1.4f, Wheelbase = 1.15f };
+        var tall = new WheelSettings(2.15f, 1.25f, 1.47f, .13f, 1.4f);
+        var shortView = tall with { Diameter = 1.4f, Wheelbase = 1.15f };
+        var oldTune = new WheelSettings(1.35f, 1.2f, 1.10f);
+        foreach (var value in new[] { max, stock with { Diameter = 1.401f },
+            stock with { Wheelbase = 1.151f }, max with { Wheelbase = 1.724f, Diameter = 2.799f } })
+            check(WheelWire.Decode(WheelWire.Pack(value), out var actual) && actual == value,
+                "extended settings round trip in thousandths");
+        check(WheelWire.LegacyFitment(max) == capped && WheelWire.LegacyFitment(oldTune) == oldTune,
+            "only oversized dimensions projected");
+
+        var roster = new List<(WheelSeat Seat, string Value)>();
+        var full = new Dictionary<WheelSeat,string>();
+        var grip = new Dictionary<WheelSeat,string>();
+        string baseHost = host.Publish(max,roster);
+        string exactHost = host.PublishFitment(max,full);
+        string gripHost = host.PublishTraction(154,grip);
+        check(WheelWire.FitmentProperty == "wheelTuning.v5" && exactHost.StartsWith("H5")
+            && exactHost.Length == 58 && host.CanExtendFitment && baseHost.EndsWith(WheelWire.Pack(capped).ToString("X16")),
+            "host announces exact fitment without an oversized H4");
+        string c4 = guest.Subscribe(tall,baseHost);
+        check(guest.SubscribeFitment(tall,null) == null && !guest.CanExtendFitment
+            && c4.EndsWith(WheelWire.Pack(shortView).ToString("X16")), "legacy host receives safe guest setup");
+        string c5 = guest.SubscribeFitment(tall,exactHost);
+        check(c5.StartsWith("C5") && c5.Length == 58 && !guest.CanExtendFitment, "wait for exact approval");
+        grip[a] = guest.SubscribeTraction(142,gripHost);
+        roster.Add((a,c4));
+        roster.Add((b,old.Subscribe(oldTune,baseHost)));
+        grip[b] = old.SubscribeTraction(170,gripHost);
+
+        string mixed = host.Publish(max,roster);
+        string mixedGrip = host.PublishTraction(154,grip);
+        check(host.TryGet(a.Owner,a.Car,out var seen) && seen == shortView, "old host applies legacy guest limits");
+        guest.Subscribe(tall,mixed);
+        guest.SubscribeTraction(142,mixedGrip);
+        check(guest.SubscribeFitment(tall,null) == null && guest.CanApplyLocal && guest.CanAdjustTraction
+            && !guest.CanExtendFitment && guest.TryGet(h.Owner,h.Car,out seen) && seen == capped,
+            "old host keeps legacy geometry and traction");
+        old.Subscribe(oldTune,mixed);
+        old.SubscribeTraction(170,mixedGrip);
+        check(old.CanApplyLocal && old.CanAdjustTraction && !old.CanExtendFitment
+            && old.TryGet(h.Owner,h.Car,out seen) && seen == capped
+            && old.TryGet(a.Owner,a.Car,out seen) && seen == shortView
+            && old.TryGetTraction(a.Owner,a.Car,out int percent) && percent == 142,
+            "v4 guest retains the entire mixed roster and grip");
+
+        full[a] = c5;
+        string mixedFull = host.PublishFitment(max,full);
+        check(mixedFull == exactHost + c5[10..] && host.TryGet(a.Owner,a.Car,out seen) && seen == tall
+            && host.TryGet(b.Owner,b.Car,out seen) && seen == oldTune, "host uses exact and legacy in one roster");
+        check(guest.SubscribeFitment(tall,mixedFull) == c5 && guest.CanExtendFitment
+            && guest.TryGet(h.Owner,h.Car,out seen) && seen == max
+            && guest.TryGet(b.Owner,b.Car,out seen) && seen == oldTune
+            && guest.TryGetTraction(b.Owner,b.Car,out percent) && percent == 170,
+            "new guest receives full host and legacy guest independently");
+        string Modify(string packet, int offset, string value) =>
+            packet[..offset] + value + packet[(offset + value.Length)..];
+        foreach (string invalid in new[] { null, c5[..^1], c5 + c5, "C4" + c5[2..], c5[..^1] + "\0",
+            Modify(c5,2,"0000007C"), Modify(c5,10,"00000003"), Modify(c5,18,"00000001"),
+            Modify(c5,26,"00000060"), Modify(c5,34,"000000AA"),
+            Modify(c5,42,WheelWire.Pack(tall with { Width = 1.4f }).ToString("X16")),
+            Modify(c5,42,WheelWire.Pack(tall with { Diameter = 1.39f }).ToString("X16")),
+            Modify(c5,55,"AF1"), Modify(c5,49,"6BE"), Modify(c5,42,"F") })
+        {
+            full[a] = invalid;
+            check(host.PublishFitment(max,full) == exactHost
+                && host.TryGet(a.Owner,a.Car,out seen) && seen == shortView
+                && host.TryGetTraction(a.Owner,a.Car,out percent) && percent == 142,
+                "invalid companion cannot alter the authorized v4 seat or grip");
+        }
+        foreach (string invalid in new[] { null, mixedFull[..^1], mixedFull + mixedFull[^48..],
+            Modify(mixedFull,2,"0000007C"), Modify(mixedFull,18,"00000003"),
+            Modify(mixedFull,82,"00000005"), Modify(mixedFull,55,"AF1"), Modify(mixedFull,49,"6BE"),
+            mixedFull[..10] + mixedFull[58..] + mixedFull[10..58], mixedFull[..^1] + "\0", new string('9',5000) })
+        {
+            check(guest.SubscribeFitment(tall,invalid) == null && !guest.CanExtendFitment
+                && guest.TryGet(h.Owner,h.Car,out seen) && seen == capped
+                && guest.CanAdjustTraction && guest.PeerCount == 2, "bad H5 leaves H4 and T1 intact");
+            check(guest.SubscribeFitment(tall,mixedFull) == c5 && guest.CanExtendFitment, "corrected H5 restores exact");
+        }
+
+        // Replacing only values above both caps leaves every v4 byte stable.
+        roster[0] = (a,guest.Subscribe(max with { Width = tall.Width, Lift = tall.Lift, Track = tall.Track },mixed));
+        var changed = tall with { Diameter = 2.8f, Wheelbase = 1.725f };
+        full[a] = guest.SubscribeFitment(changed,mixedFull);
+        check(host.Publish(max,roster) == mixed && host.PublishFitment(max,full) != mixedFull
+            && host.TryGet(a.Owner,a.Car,out seen) && seen == changed,
+            "extended-only changes propagate with unchanged C4 and H4");
+        roster[0] = (a,guest.Subscribe(stock,mixed));
+        string reset = host.Publish(stock,roster);
+        string resetFull = host.PublishFitment(stock,full);
+        check(host.TryGet(a.Owner,a.Car,out seen) && seen == stock && resetFull.Length == 58,
+            "stale companion cannot override stock reset");
+        guest.Subscribe(stock,reset);
+        full[a] = guest.SubscribeFitment(stock,resetFull);
+        guest.SubscribeFitment(stock,host.PublishFitment(stock,full));
+        check(guest.CanExtendFitment && guest.TryGet(h.Owner,h.Car,out seen) && seen == stock,
+            "stock reset still acknowledges v5");
+        roster.RemoveAt(0);
+        guest.Subscribe(stock,host.Publish(stock,roster));
+        guest.SubscribeFitment(stock,host.PublishFitment(stock,full));
+        check(!guest.CanExtendFitment && !host.TryGet(a.Owner,a.Car,out _), "departed seat revoked");
+        var fresh = new WheelWire(a,8,1,457);
+        fresh.Subscribe(tall,mixed);
+        check(fresh.SubscribeFitment(tall,mixedFull) == null && !fresh.CanExtendFitment,
+            "new session rejects previous fitment approval");
     }
 }

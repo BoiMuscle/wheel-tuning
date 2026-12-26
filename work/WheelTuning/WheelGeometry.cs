@@ -147,7 +147,8 @@ internal sealed class WheelGeometry
         public VPStandardWheelCollider standard;
         public VPFunselektor3DWheelCollider solid;
         public Transform wheel, pivot, trax;
-        public float offsetX, offsetZ, radius, width, inertia;
+        public float offsetX, radius, width, inertia;
+        public FittedAxle axle;
         public Vector3 center, start, right, forward, down;
         public readonly List<ScaledNode> scales = new();
         public Steering.WheelData steering;
@@ -246,7 +247,7 @@ internal sealed class WheelGeometry
         return x >= y && x >= z ? 0 : y >= z ? 1 : 2;
     }
 
-    // Read the exact same anchors as a purchase without registering a stock
+    // Read the exact same anchors as an installation without registering a stock
     // car for fitted-wheel hooks, touching the solver or moving the mounts.
     internal static bool ReadVisuals(GameObject root, WheelGeometry installed, WheelPreview target)
     {
@@ -256,7 +257,7 @@ internal sealed class WheelGeometry
         foreach (var c in source.corners)
         {
             if (!c.wheel || !c.pivot) return false;
-            target.AddWheel(c.wheel, WidthAxis(root.transform, c.wheel), c.offsetX, c.offsetZ, c.radius);
+            target.AddWheel(c.wheel, WidthAxis(root.transform, c.wheel), c.offsetX, c.axle, c.radius);
         }
         return true;
     }
@@ -369,7 +370,7 @@ internal sealed class WheelGeometry
                 right = MathF.Max(right, other.center.x);
             }
             c.offsetX = c.center.x - (left + right) * .5f;
-            c.offsetZ = c.center.z - (minZ + maxZ) * .5f;
+            c.axle = FittedAxle.At(c.center.z, minZ, maxZ);
             if (hasPhysics && steering != null)
                 for (int j = 0; j < steering.Count; ++j)
                 {
@@ -420,8 +421,8 @@ internal sealed class WheelGeometry
             }
             return false;
         }
-        Adjust(Math.Clamp(diameterScale, 1f, 1.40f), Math.Clamp(widthScale, 1f, 1.60f),
-               Math.Clamp(wheelbaseScale, 1f, 1.15f), Math.Clamp(liftMeters, 0f, .30f),
+        Adjust(Math.Clamp(diameterScale, 1f, WheelSettings.MaxDiameter), Math.Clamp(widthScale, 1f, 1.60f),
+               Math.Clamp(wheelbaseScale, 1f, WheelSettings.MaxWheelbase), Math.Clamp(liftMeters, 0f, .30f),
                Math.Clamp(trackScale, 1f, 2.00f));
         return true;
     }
@@ -450,7 +451,7 @@ internal sealed class WheelGeometry
             {
                 if (!c.pivot) continue;
                 float dx = c.offsetX * (track - 1f);
-                float dz = c.offsetZ * (spacing - 1f);
+                float dz = c.axle.Offset(spacing);
                 Vector3 target = c.start + c.right * dx + c.forward * dz + c.down * lift;
                 if (!Same(c.pivot.localPosition, target)) c.pivot.localPosition = target;
                 if (c.steering != null) c.steering.position = c.steerOrigin + new Vector3(dx, -lift, dz);
@@ -483,12 +484,12 @@ internal sealed class WheelGeometry
                 var at = root.InverseTransformPoint(point);
                 front = MathF.Max(front, at.z);
                 rear = MathF.Min(rear, at.z);
-                if (c.offsetZ >= wheelbase * .5f - axleTolerance)
+                if (c.axle.FromMidpoint >= wheelbase * .5f - axleTolerance)
                 {
                     frontLeft = MathF.Min(frontLeft, at.x);
                     frontRight = MathF.Max(frontRight, at.x);
                 }
-                if (c.offsetZ <= -wheelbase * .5f + axleTolerance)
+                if (c.axle.FromMidpoint <= -wheelbase * .5f + axleTolerance)
                 {
                     rearLeft = MathF.Min(rearLeft, at.x);
                     rearRight = MathF.Max(rearRight, at.x);

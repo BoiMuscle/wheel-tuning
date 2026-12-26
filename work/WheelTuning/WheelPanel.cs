@@ -9,25 +9,26 @@ namespace WheelTuning
 {
     internal sealed class WheelPanel
     {
-        private const int HeightRow = 3;
+        private const int WheelbaseRow = 2, HeightRow = 3;
+        private const int WheelbaseTicksPerUnit = 200; // Half a percentage point per tick.
         private static readonly string[] Names = { "Tire diameter", "Tire width", "Wheelbase", "Ride height", "Track width" };
-        private static readonly int[] Minimum = { 100, 100, 100, 0, 100 };
-        private static readonly int[] Maximum = { 140, 160, 115, 30, 200 };
-        private static readonly int[] Defaults = { 100, 100, 100, 0, 100 };
-        // The five fitment values always describe the paid setup. Only the
-        // render preview and an explicit purchase may read the draft.
-        private readonly int[] values = (int[])Defaults.Clone();
-        private readonly int[] draft = (int[])Defaults.Clone();
+        private static readonly int[] Minimum = { 100, 100, WheelbaseTicksPerUnit, 0, 100 };
+        private static readonly int[] Maximum = {
+            (int)MathF.Round(WheelSettings.MaxDiameter * 100), 160,
+            (int)MathF.Round(WheelSettings.MaxWheelbase * WheelbaseTicksPerUnit), 30, 200
+        };
+        private readonly int[] values = (int[])Minimum.Clone();
+        private readonly int[] draft = (int[])Minimum.Clone();
 
         internal float Diameter  { get => values[0] / 100f; set => SetValue(0, value); }
         internal float Width     { get => values[1] / 100f; set => SetValue(1, value); }
-        internal float Wheelbase { get => values[2] / 100f; set => SetValue(2, value); }
+        internal float Wheelbase { get => (float)values[WheelbaseRow] / WheelbaseTicksPerUnit; set => SetValue(WheelbaseRow, value); }
         internal float Lift      { get => values[HeightRow] / 100f; set => SetValue(HeightRow, value); }
         internal float Track     { get => values[4] / 100f; set => SetValue(4, value); }
         internal bool IsOpen { get; private set; }
         // Set by the controller only while the local truck is eligible on the blue tarp.
         internal bool HasVehicle { get; set; }
-        // Grip is live and independent of the mechanic's paid fitment and draft.
+        // Grip is live and independent of the mechanic's fitment draft.
         private const int MinGrip = 100, MaxGrip = 200;
         private int tractionPercent = MinGrip;
         private bool tractionAvailable;
@@ -49,22 +50,20 @@ namespace WheelTuning
         internal Action TractionClosed { get; set; }
         private bool AnyOpen => IsOpen || TractionOpen;
         internal string NetworkStatus { get; set; } = "";
-        internal int Pebbles { get; set; }
-        internal int Price { get; set; } = 50;
-        internal Func<float, float, float, float, float, bool> TryPurchase { get; set; }
+        internal Func<WheelSettings, bool> TryApply { get; set; }
         internal Action Closed { get; set; }
         internal bool PreviewVisible { get; set; }
         internal bool TryPreview(out WheelSettings draftFit)
         {
             draftFit = default;
-            if (!IsOpen || !HasVehicle || purchasing || !Changed || !Application.isFocused) return false;
-            draftFit = new WheelSettings(draft[0] / 100f, draft[1] / 100f, draft[2] / 100f,
-                draft[HeightRow] / 100f, draft[4] / 100f);
+            if (!IsOpen || !HasVehicle || applying || !Changed || !Application.isFocused) return false;
+            draftFit = GetDraft();
             return draftFit.IsValid;
         }
+        private WheelSettings GetDraft() => new(draft[0] / 100f, draft[1] / 100f,
+            (float)draft[WheelbaseRow] / WheelbaseTicksPerUnit, draft[HeightRow] / 100f, draft[4] / 100f);
         private bool Changed => !values.AsSpan().SequenceEqual(draft);
-        private bool CanApply => IsOpen && HasVehicle && !purchasing && Changed &&
-            TryPurchase != null && Price > 0 && Pebbles >= Price;
+        private bool CanApply => IsOpen && HasVehicle && !applying && Changed && TryApply != null;
 
         private const float PanelWidth = 414, Margin = 20;
         private const float TrackWidth = PanelWidth - Margin * 2, RowHeight = 68, RowTop = 90;
@@ -80,7 +79,7 @@ namespace WheelTuning
         private static readonly Rect GripReset = new Rect(Margin, GripFooter + 16, 133, 46);
         private static readonly Rect ApplyButton = new Rect(165, Footer + 40, TrackWidth - 145, 46);
         private CursorLockMode oldLock;
-        private bool oldVisible, purchasing, applyPressed, closePressed;
+        private bool oldVisible, applying, applyPressed, closePressed;
         private bool LauncherVisible => HasVehicle && Application.isFocused;
         private static bool PointerVisible => Cursor.visible && Cursor.lockState == CursorLockMode.None;
         private int selected, dragging = -1, direction;
@@ -88,12 +87,12 @@ namespace WheelTuning
         private Vector2 pointer;
         private GUIStyle title, label, fine, button;
 
-        // Each slider ticks in hundredths, either percent or centimetres.
         private void SetValue(int row, float value)
         {
+            int ticks = row == WheelbaseRow ? WheelbaseTicksPerUnit : 100;
             values[row] = float.IsFinite(value)
-                ? (int)MathF.Round(Math.Clamp(value * 100f, Minimum[row], Maximum[row]))
-                : Defaults[row];
+                ? (int)MathF.Round(Math.Clamp(value * ticks, Minimum[row], Maximum[row]))
+                : Minimum[row];
         }
 
         private void Open()
@@ -127,16 +126,19 @@ namespace WheelTuning
         {
             if (!CanApply) return;
             // Preserve the accepted values if the callback refreshes eligibility.
-            var offer = (int[])draft.Clone();
-            purchasing = true;
+            var proposed = GetDraft();
+            applying = true;
             try
             {
-                if (!TryPurchase(offer[0] / 100f, offer[1] / 100f, offer[2] / 100f,
-                    offer[3] / 100f, offer[4] / 100f)) return;
-                offer.CopyTo(values, 0);
+                if (!TryApply(proposed)) return;
+                Diameter = proposed.Diameter;
+                Width = proposed.Width;
+                Wheelbase = proposed.Wheelbase;
+                Lift = proposed.Lift;
+                Track = proposed.Track;
                 Close();
             }
-            finally { purchasing = false; }
+            finally { applying = false; }
         }
 
         private static bool EditingText()
@@ -299,7 +301,7 @@ namespace WheelTuning
         private void Reset()
         {
             if (TractionOpen) TractionPercent = MinGrip;
-            else Defaults.CopyTo(draft, 0);
+            else Minimum.CopyTo(draft, 0);
             direction = 0;
             dragging = -1;
         }
@@ -351,8 +353,12 @@ namespace WheelTuning
                 r.x, r.y, r.width, r.height, TextAnchor.MiddleCenter);
         }
 
-        private static string Amount(int i, int value) =>
-            i == HeightRow ? value == 0 ? "0 cm" : $"+{value} cm" : value + "%";
+        private static string Amount(int i, int value) => i switch
+        {
+            HeightRow => value == 0 ? "0 cm" : $"+{value} cm",
+            WheelbaseRow => $"{value * .5f:0.#}%",
+            _ => value + "%"
+        };
 
         private void DrawRow(int i, string name, int min, int max, int current, int proposed)
         {
@@ -389,19 +395,17 @@ namespace WheelTuning
                 PanelWidth - Margin - 220, GripFooter + 16, 222, 46, TextAnchor.MiddleRight);
         }
 
-        private void DrawPurchase()
+        private void DrawFitmentControls()
         {
             Fill(Margin, Footer, TrackWidth, 1, Line);
-            string funds = Pebbles >= 0 ? $"{Pebbles:N0} Pebbles available" : "Checking balance";
-            Print(fine, funds, Text, Margin - 2, Footer + 6, 196, 26);
-            string state = !Changed ? "No changes" : Pebbles < 0 ? "Waiting for balance" :
-                Pebbles < Price ? $"Need {Price - Pebbles} more" : PreviewVisible ? "Live preview" : "Changes pending";
+            string state = !Changed ? "No changes" : PreviewVisible ? "Live preview" : "Changes pending";
             Print(fine, state, Changed ? CanApply ? Active : Accent : Dim,
-                PanelWidth - Margin - 175, Footer + 6, 177, 26, TextAnchor.MiddleRight);
+                Margin - 2, Footer + 6, TrackWidth, 26);
             DrawButton(ResetButton, "Stock   [Home]", true);
-            DrawButton(ApplyButton, $"Apply  {Price} Pebbles   [Ctrl+F10]", CanApply, true);
+            DrawButton(ApplyButton, "Apply for free   [Ctrl+F10]", CanApply, true);
             Print(fine, "Up / Down   Select", Dim, Margin - 2, Footer + 93, 160, 24);
-            Print(fine, selected == HeightRow ? "Left / Right   Adjust by 1 cm" : "Left / Right   Adjust by 1%",
+            string step = selected == HeightRow ? "1 cm" : selected == WheelbaseRow ? "0.5%" : "1%";
+            Print(fine, "Left / Right   Adjust by " + step,
                 Dim, PanelWidth - Margin - 220, Footer + 93, 222, 24, TextAnchor.MiddleRight);
         }
 
@@ -444,7 +448,7 @@ namespace WheelTuning
                 Fill(Margin, 82, TrackWidth, 1, Line);
                 for (int i = 0; i < values.Length; i++)
                     DrawRow(i, Names[i], Minimum[i], Maximum[i], values[i], draft[i]);
-                DrawPurchase();
+                DrawFitmentControls();
             }
             catch
             {

@@ -1,43 +1,14 @@
 using System;
 using System.IO;
+using System.Text.Json;
 
 namespace WheelTuning;
 
 internal static class BillingTests
 {
-    private sealed class Wallet : IPebbleWallet
+    private static WheelPresets Load(string folder, long created = 123456789)
     {
-        internal Wallet(int pebbles) => Saved = Balance = pebbles;
-        public int Balance { get; private set; }
-        internal int Saved, Attempts, Debits, Refunds, Saves;
-        internal bool Decline;
-        internal Action Saving;
-        public bool TrySpend(int amount)
-        {
-            ++Attempts;
-            if (amount != 50) throw new InvalidOperationException("Unexpected debit " + amount);
-            if (Decline || Balance < amount) return false;
-            Balance -= amount;
-            ++Debits;
-            return true;
-        }
-        public void Refund(int amount)
-        {
-            if (amount != 50) throw new InvalidOperationException("Unexpected refund " + amount);
-            ++Refunds;
-            Balance += amount;
-        }
-        public void Save()
-        {
-            ++Saves;
-            Saving?.Invoke();
-            Saved = Balance;
-        }
-    }
-
-    private static WheelPresets Load(string folder)
-    {
-        var presets = new WheelPresets(Path.Combine(folder, "presets.json"), "Player1", 123456789);
+        var presets = new WheelPresets(Path.Combine(folder, "presets.json"), "Player1", created);
         presets.Load();
         return presets;
     }
@@ -54,176 +25,175 @@ internal static class BillingTests
         finally { Directory.Delete(root, true); }
     }
 
+    // The old format stored a snapshot immediately before trying to spend 50.
+    private static string LegacyReceipt(WheelPresets presets, string car, int balance, WheelSettings before, WheelSettings after)
+    {
+        string path = presets.FilePath + ".pending";
+        File.WriteAllText(path, JsonSerializer.Serialize(new
+        {
+            Model = car,
+            StartingBalance = balance,
+            Before = before,
+            After = after
+        }));
+        return path;
+    }
+
+    private static int? NoInventoryRead() =>
+        throw new InvalidOperationException("A free apply or completed receipt should not access inventory.");
+
     internal static int Run()
     {
         int checks = 0;
         void Check(bool valid, string description)
         {
-            if (!valid) throw new InvalidOperationException("Wheel billing: " + description);
+            if (!valid) throw new InvalidOperationException("Wheel fitment: " + description);
             ++checks;
         }
-        void RejectIo(Action operation, string description)
+        void Reject<T>(Action operation, string description) where T : Exception
         {
             try { operation(); }
-            catch (IOException) { ++checks; return; }
-            throw new InvalidOperationException("Expected I/O failure: " + description);
+            catch (T) { ++checks; return; }
+            throw new InvalidOperationException("Expected " + typeof(T).Name + ": " + description);
         }
 
         const string car = "Burro";
         var stock = WheelSettings.Default;
-        var bundle = new WheelSettings(1.40f, 1.60f, 1.15f, .30f, 2f);
-        Check(WheelBilling.Price == 50, "fixed price");
+        var previous = new WheelSettings(1.40f, 1.60f, 1.15f, .30f, 2f);
+        var extended = new WheelSettings(2.80f, 1.60f, 1.725f, .30f, 2f);
         InProfile((root, presets, billing) =>
         {
-            var wallet = new Wallet(100);
-            Check(!billing.Purchase(car, stock, wallet), "stock on stock declined");
-            Check(billing.Purchase(car, bundle, wallet), "five changes accepted together");
-            Check(wallet.Balance == 50 && wallet.Saved == 50 && wallet.Debits == 1, "one persisted debit");
-            Check(presets.Get(car) == bundle && Load(root).Get(car) == bundle, "purchase persisted");
-            Check(!billing.Purchase(car, bundle, wallet), "duplicate purchase declined");
-            Check(wallet.Attempts == 1 && wallet.Refunds == 0, "duplicate never debits or refunds");
+            Check(billing.Recover(NoInventoryRead), "no wallet needed for a new profile");
+            Check(!billing.Apply(car, stock) && !File.Exists(presets.FilePath), "unchanged stock is a no-op");
+            Check(billing.Apply(car, extended), "all five dimensions apply together without a wallet");
+            Check(presets.Get(car) == extended && Load(root).Get(car) == extended, "extended fit persisted");
+            Check(!billing.Apply(car, extended), "repeated apply is a no-op");
+            Check(Directory.GetFiles(root).Length == 1, "only the profile is written");
             var restart = new WheelBilling(Load(root));
-            restart.Recover(wallet);
-            Check(wallet.Balance == 50 && !restart.Purchase(car, bundle, wallet), "no charge after reload");
-            Check(restart.Purchase(car, stock, wallet), "explicit stock reset with exact balance");
-            Check(wallet.Balance == 0 && wallet.Saved == 0 && wallet.Debits == 2 && wallet.Refunds == 0,
-                "reset costs once without refunds");
-            Check(Load(root).Get(car) == stock && !restart.Purchase(car, stock, wallet), "reset persisted");
-            restart.Recover(wallet);
-            restart.Recover(wallet);
-            Check(wallet.Attempts == 2 && wallet.Refunds == 0 && wallet.Saved == 0, "clean recovery is idempotent");
+            Check(restart.Recover(NoInventoryRead), "reload without a balance check");
+            Check(restart.Apply(car, stock) && Load(root).Get(car) == stock, "stock reset is free and persists");
+            Check(!File.Exists(presets.FilePath + ".pending"), "free reset creates no purchase receipt");
         });
         InProfile((root, presets, billing) =>
         {
-            var wallet = new Wallet(50);
-            var other = stock with { Lift = .12f };
-            presets.Commit("Mammoth", other);
-            var wider = stock with { Track = 1.01f };
-            Check(billing.Purchase(car, wider, wallet), "track alone is billable");
-            var saved = Load(root);
-            Check(saved.Get(car) == wider && saved.Get("Mammoth") == other, "unrelated vehicle preserved");
-            Check(!billing.Purchase(car, stock, wallet) && wallet.Debits == 1 && wallet.Refunds == 0,
-                "empty wallet cannot reset");
+            presets.Commit("Mammoth", previous);
+            var other = Load(root, 42);
+            other.Commit(car, previous);
+            Check(billing.Apply(car, extended), "new fit with old paid profiles");
+            Check(Load(root).Get("Mammoth") == previous, "keep other vehicles' paid settings");
+            Check(Load(root, 42).Get(car) == previous, "keep paid settings in a different save");
+            Check(billing.Apply(car, stock) && Load(root).Get("Mammoth") == previous, "reset is vehicle-specific");
         });
         InProfile((root, presets, billing) =>
         {
-            var low = new Wallet(49);
-            Check(!billing.Purchase(car, bundle, low), "49 is insufficient");
-            Check(low.Balance == 49 && low.Attempts == 0 && low.Saves == 0, "no debit below price");
-            var denied = new Wallet(100) { Decline = true };
-            Check(!billing.Purchase(car, bundle, denied), "wallet can still decline after balance check");
-            Check(denied.Attempts == 1 && denied.Balance == 100 && denied.Refunds == 0, "no refund on decline");
-            Check(presets.Get(car) == stock && Load(root).Get(car) == stock, "decline leaves vehicle unchanged");
-            denied.Decline = false;
-            billing.Recover(denied);
-            Check(billing.Purchase(car, bundle, denied) && denied.Balance == 50, "retry once after decline");
-        });
-        InProfile((root, presets, billing) =>
-        {
-            var wallet = new Wallet(500);
-            Check(!billing.Purchase(car, bundle, null), "missing wallet declined");
-            bool nullRejected = false;
-            try { billing.Recover(null); }
-            catch (ArgumentNullException) { nullRejected = true; }
-            Check(nullRejected, "missing recovery wallet rejected");
             foreach (string bad in new[] { null, "", "   " })
-                Check(!billing.Purchase(bad, bundle, wallet), "no blank model");
-            foreach (var bad in new[] { default(WheelSettings), bundle with { Diameter = .99f },
-                bundle with { Width = .99f }, bundle with { Wheelbase = .99f }, bundle with { Track = .99f },
-                bundle with { Lift = -.01f }, bundle with { Diameter = 1.41f }, bundle with { Width = 1.61f },
-                bundle with { Wheelbase = 1.16f }, bundle with { Track = 2.01f }, bundle with { Lift = .31f },
-                bundle with { Track = float.NaN }, bundle with { Lift = float.PositiveInfinity } })
-                Check(!billing.Purchase(car, bad, wallet), "invalid dimensions rejected");
-            Check(wallet.Attempts == 0 && wallet.Refunds == 0 && wallet.Saves == 0, "no wallet activity on invalid input");
-            Check(presets.Get(car) == stock && Load(root).Get(car) == stock, "invalid input not applied");
+                Check(!billing.Apply(bad, extended), "blank vehicle rejected");
+            foreach (var bad in new[] { default(WheelSettings), extended with { Diameter = .99f },
+                extended with { Width = .99f }, extended with { Wheelbase = .99f }, extended with { Track = .99f },
+                extended with { Lift = -.01f }, extended with { Diameter = 2.801f }, extended with { Width = 1.61f },
+                extended with { Wheelbase = 1.726f }, extended with { Track = 2.01f }, extended with { Lift = .31f },
+                extended with { Track = float.NaN }, extended with { Lift = float.PositiveInfinity } })
+                Check(!billing.Apply(car, bad), "invalid dimensions rejected");
+            Check(presets.Get(car) == stock && !File.Exists(presets.FilePath), "invalid input leaves profile unchanged");
         });
         InProfile((root, presets, billing) =>
         {
-            // Put a file where the profile directory would be. This fails
-            // on both Windows and Unix without changing access permissions.
             string blocked = Path.Combine(root, "not-a-directory");
             File.WriteAllText(blocked, "occupied");
             var target = Load(blocked);
-            var wallet = new Wallet(75);
             var unavailable = new WheelBilling(target);
-            RejectIo(() => unavailable.Purchase(car, bundle, wallet), "cannot write profile");
-            Check(wallet.Balance == 75 && wallet.Saved == 75 && target.Get(car) == stock,
-                "unwritable profile cannot consume funds");
+            Reject<IOException>(() => unavailable.Apply(car, extended), "unwritable profile");
+            Check(target.Get(car) == stock, "failed apply leaves live setup untouched");
         });
-        InProfile((root, presets, billing) =>
-        {
-            var wallet = new Wallet(100);
-            wallet.Saving = () =>
-            {
-                if (wallet.Saves == 1) throw new IOException("Interrupted wallet save");
-            };
-            RejectIo(() => billing.Purchase(car, bundle, wallet), "first wallet save fails");
-            Check(wallet.Debits == 1 && wallet.Refunds == 1 && wallet.Balance == 100 && wallet.Saved == 100,
-                "charge refunded once and rollback persisted");
-            Check(presets.Get(car) == stock && Load(root).Get(car) == stock, "rollback leaves preset alone");
-            Check(!File.Exists(presets.FilePath + ".pending"), "rollback clears receipt");
-            Check(billing.Purchase(car, bundle, wallet) && wallet.Saved == 50 && wallet.Refunds == 1,
-                "one successful retry after rollback");
-        });
-        foreach (bool debitSaved in new[] { false, true })
+
+        // Both purchase and reset receipts existed in paid versions. If a
+        // debit persisted, finish the install even when the balance is zero.
+        foreach (bool reset in new[] { false, true })
+        foreach (bool debited in new[] { false, true })
         {
             InProfile((root, presets, billing) =>
             {
-                // Fail the second save as well, so recovery must use the
-                // balance actually persisted before the interruption.
-                string receipt = presets.FilePath + ".pending";
-                var wallet = new Wallet(80);
-                wallet.Saving = () =>
-                {
-                    if (!debitSaved || wallet.Saves != 1) throw new IOException("Wallet storage unavailable");
-                    // Let the debit persist, then block the preset rename.
-                    Directory.CreateDirectory(presets.FilePath);
-                };
-                RejectIo(() => billing.Purchase(car, bundle, wallet), "interrupted rollback");
-                if (Directory.Exists(presets.FilePath)) Directory.Delete(presets.FilePath);
-                Check(File.Exists(receipt) && presets.Get(car) == stock, "real pending order retained");
-                Check(wallet.Saved == (debitSaved ? 30 : 80), "simulated disk balance");
-                var reloadedWallet = new Wallet(wallet.Saved);
-                var reloadedPresets = Load(root);
-                var restarted = new WheelBilling(reloadedPresets);
-                restarted.Recover(reloadedWallet);
-                restarted.Recover(reloadedWallet);
-                var expected = debitSaved ? bundle : stock;
-                Check(reloadedPresets.Get(car) == expected && Load(root).Get(car) == expected,
-                    "only the paid order is applied on restart");
-                Check(reloadedWallet.Attempts == 0 && reloadedWallet.Refunds == 0 && !File.Exists(receipt),
-                    "recovery clears order without moving money");
+                var before = reset ? previous : stock;
+                var after = reset ? stock : previous;
+                presets.Commit(car, before);
+                string path = LegacyReceipt(presets, car, 50, before, after);
+                Check(!billing.Recover(() => null) && File.Exists(path), "wait for missing inventory");
+                Check(presets.Get(car) == before, "missing inventory is distinct from zero");
+                Check(billing.Recover(() => debited ? 0 : 50), "recognized old balance");
+                var expected = debited ? after : before;
+                Check(!File.Exists(path) && presets.Get(car) == expected && Load(root).Get(car) == expected,
+                    "recover only a completed debit and retire receipt");
+                Check(billing.Recover(NoInventoryRead) && new WheelBilling(Load(root)).Recover(NoInventoryRead),
+                    "repeated recovery after restart cannot re-charge");
+                Check(billing.Apply(car, extended), "a zero balance does not block the next free apply");
+            });
+        }
+        foreach (var saved in new[] { previous, extended })
+        {
+            InProfile((root, presets, billing) =>
+            {
+                presets.Commit(car, saved);
+                string path = LegacyReceipt(presets, car, 150, stock, previous);
+                Check(billing.Recover(NoInventoryRead) && !File.Exists(path), "retire an already settled receipt");
+                Check(Load(root).Get(car) == saved, "do not overwrite a completed or superseded setup");
             });
         }
         InProfile((root, presets, billing) =>
         {
-            string receipt = presets.FilePath + ".pending";
-            byte[] order = null;
-            var wallet = new Wallet(75) { Saving = () => order = File.ReadAllBytes(receipt) };
-            Check(billing.Purchase(car, bundle, wallet) && order != null, "receipt precedes debit save");
-            // Model an interruption after both saves but before receipt deletion.
-            File.WriteAllBytes(receipt, order);
-            var retry = new WheelBilling(Load(root));
-            retry.Recover(wallet);
-            Check(!File.Exists(receipt) && Load(root).Get(car) == bundle && wallet.Attempts == 1 &&
-                wallet.Saved == 25 && wallet.Refunds == 0, "completed order never recharged");
+            string path = LegacyReceipt(presets, car, 150, stock, previous);
+            string original = File.ReadAllText(path);
+            foreach (int balance in new[] { 151, 149, 101, 99 })
+            {
+                Reject<InvalidDataException>(() => billing.Recover(() => balance), "unknown balance change");
+                Check(File.ReadAllText(path) == original && Load(root).Get(car) == stock,
+                    "ambiguous order stays intact without changing the car");
+            }
+            Check(billing.Apply("Mammoth", extended) && File.Exists(path), "different car can still apply for free");
+            Check(billing.Apply(car, extended) && !File.Exists(path), "newer choice supersedes only its own receipt");
+            Check(billing.Apply(car, stock) && new WheelBilling(Load(root)).Recover(NoInventoryRead),
+                "returning to the former baseline does not resurrect an order");
         });
         InProfile((root, presets, billing) =>
         {
-            var wallet = new Wallet(150) { Saving = () => throw new IOException("No wallet save") };
-            RejectIo(() => billing.Purchase(car, bundle, wallet), "prepare ambiguous receipt");
-            string receipt = presets.FilePath + ".pending";
-            foreach (int balance in new[] { 151, 149, 101, 99 })
+            string path = LegacyReceipt(presets, car, 50, stock, previous);
+            Check(!billing.Recover(() => null), "no wallet available during migration");
+            Check(billing.Apply(car, extended) && !File.Exists(path) && Load(root).Get(car) == extended,
+                "unavailable inventory does not block a free replacement");
+        });
+        InProfile((root, presets, billing) =>
+        {
+            string path = LegacyReceipt(presets, car, 50, stock, previous);
+            string original = File.ReadAllText(path);
+            Directory.CreateDirectory(presets.FilePath);
+            try
             {
-                var uncertain = new Wallet(balance);
-                var retry = new WheelBilling(Load(root));
-                bool rejected = false;
-                try { retry.Recover(uncertain); }
-                catch (InvalidDataException) { rejected = true; }
-                Check(rejected && File.Exists(receipt), "ambiguous balance keeps the order for reconciliation");
-                Check(Load(root).Get(car) == stock && uncertain.Attempts == 0 && uncertain.Refunds == 0,
-                    "unrelated wallet activity cannot unlock the setup or move money");
+                bool failed = false;
+                try { billing.Recover(() => 0); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { failed = true; }
+                Check(failed && File.ReadAllText(path) == original && presets.Get(car) == stock,
+                    "failed recovery write retains receipt and baseline");
+                failed = false;
+                try { billing.Apply(car, extended); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException) { failed = true; }
+                Check(failed && File.ReadAllText(path) == original, "failed replacement retains old receipt");
             }
+            finally { Directory.Delete(presets.FilePath); }
+            Check(new WheelBilling(Load(root)).Recover(() => 0) && !File.Exists(path) && Load(root).Get(car) == previous,
+                "retry on next startup completes the old purchase");
+        });
+        InProfile((root, presets, billing) =>
+        {
+            foreach (var invalid in new[] { previous with { Diameter = 1.41f }, previous with { Wheelbase = 1.16f }, stock })
+            {
+                string path = LegacyReceipt(presets, car, 50, stock, invalid);
+                Reject<InvalidDataException>(() => billing.Recover(NoInventoryRead), "impossible legacy dimensions");
+                Check(File.Exists(path) && presets.Get(car) == stock, "bad receipt is retained for inspection");
+            }
+            string corrupt = LegacyReceipt(presets, car, 49, stock, previous);
+            Reject<InvalidDataException>(() => billing.Recover(NoInventoryRead), "legacy balance below old price");
+            File.WriteAllText(corrupt, "{");
+            Reject<JsonException>(() => billing.Recover(NoInventoryRead), "malformed receipt");
+            Check(billing.Apply(car, extended) && File.ReadAllText(corrupt) == "{", "bad receipt cannot block free fitment");
         });
         return checks;
     }

@@ -7,7 +7,7 @@ $build = Join-Path $setupRoot 'build'
 $payload = Join-Path $setupRoot 'payload'
 New-Item -ItemType Directory -Path $build -Force | Out-Null
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
-$release = Join-Path $workspace 'outputs/Wheel-Tuning-1.5.0.zip'
+$release = Join-Path $workspace 'outputs/Wheel-Tuning-1.6.0.zip'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [IO.Compression.ZipFile]::OpenRead($release)
 try {
@@ -16,10 +16,10 @@ try {
     [IO.Compression.ZipFileExtensions]::ExtractToFile($entry,(Join-Path $build 'WheelTuning.dll'),$true)
 } finally { $archive.Dispose() }
 $modHash = (Get-FileHash -LiteralPath (Join-Path $build 'WheelTuning.dll')).Hash
-if ($modHash -ne '7DA8AE4F94EB74994D02ADD1688BCC816F1CD74C195A808ED356FD93F01F26CA') {
-    throw 'The release DLL differs from the tested 1.5.0 build.'
+if ($modHash -ne 'DFC5E3C79F08C579ED9ADEAEC38ABEE74DA4C4B9825FCB369DA44212933A5D7B') {
+    throw 'The release DLL differs from the tested 1.6.0 build.'
 }
-$installer = Join-Path $build 'Wheel-Tuning-1.5.0-Setup.exe'
+$installer = Join-Path $build 'Wheel-Tuning-1.6.0-Setup.exe'
 $options = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/langversion:5', '/utf8output',
     '/warnaserror+', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.IO.Compression.dll',
     '/r:System.IO.Compression.FileSystem.dll', "/out:$installer", "/win32manifest:$setupRoot/setup.manifest",
