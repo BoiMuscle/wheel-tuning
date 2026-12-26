@@ -21,17 +21,21 @@ internal static class MechanicTarp
     private static bool parked;
     private static readonly List<(Transform hub, MeshFilter tyre, WheelColliderBehaviour wheel)> visuals = new();
 
-    // Only the local, drivable car can use the exterior service area. The
-    // merchant's interaction sphere also covers the ground outside the tarp.
-    internal static bool Eligible(FusionPlayer player)
+    internal static bool InDrivingView(FusionPlayer player)
     {
         if (!player || !player.Object || !player.Object.IsValid || !player.HasInputAuthority ||
             StateLobbyMenu.IsInLobby || StateMapScreen.IsOpen) return false;
         var machine = GameStateManager.Instance?.gameStateMachine;
         if (machine?.stateStack == null || machine.stateStack.Count == 0 ||
             machine.PeekState()?.TryCast<StateGame>() == null) return false;
+        return player.vehicleBase && player.vehicleBase.gameObject.activeInHierarchy;
+    }
+
+    // The merchant's interaction sphere also covers the ground outside the tarp.
+    internal static bool Eligible(FusionPlayer player)
+    {
+        if (!InDrivingView(player)) return false;
         var car = player.vehicleBase;
-        if (!car || !car.gameObject.activeInHierarchy) return false;
         var body = car.cachedRigidbody ? car.cachedRigidbody : player.rigidbody;
         bool dynamic = body && !body.isKinematic;
         if (dynamic && body.linearVelocity.sqrMagnitude > ParkedSpeed * ParkedSpeed) return false;

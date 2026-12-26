@@ -43,7 +43,7 @@ internal static class UninstallTests
     static readonly string Profile = "presets-v3-" + new string('A', 64) + ".json";
     static readonly string Temp = "." + new string('1', 32) + ".tmp";
     static readonly string[] Settings = {
-        "presets.json", "presets-v3-legacy-owner.txt", Profile,
+        "presets.json", "presets-v3-legacy-owner.txt", "traction-percent.txt", "traction-percent.txt" + Temp, Profile,
         Profile + ".pending", Profile + Temp, Profile + ".pending" + Temp,
         "presets-v3-" + new string('b', 64) + ".json"
     };
@@ -71,7 +71,7 @@ internal static class UninstallTests
             Package = Load(args[0]);
             Setup = Load(args[1]);
             Check(Package.GetName().ProcessorArchitecture == ProcessorArchitecture.Amd64, "expected x64 uninstaller");
-            Check(Setup.GetName().Version == new Version(1, 4, 0, 0), "expected 1.4.0 setup");
+            Check(Setup.GetName().Version == new Version(1, 5, 0, 0), "expected 1.5.0 setup");
             Current = Read(Setup.GetManifestResourceStream("WheelTuning.dll"));
             Shop = File.ReadAllBytes(Path.Combine(Root, "TireShop.dll"));
             string previous = Path.Combine(Path.GetDirectoryName(args[1]), "Wheel-Tuning-1.3.0.zip");

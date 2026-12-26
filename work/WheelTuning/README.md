@@ -1,4 +1,4 @@
-# Wheel Tuning 1.4.0 for over the hill
+# Wheel Tuning 1.5.0 for over the hill
 
 Park on the **large blue tarp outside the mechanic’s shop**. Center your vehicle on the tarp and stay in the driving view. If you’re already inside the mechanic’s menu, exit it first.
 
@@ -20,9 +20,9 @@ The starting values of 100% and +0 cm use your fitted tires and suspension, incl
 
 ## Tire grip
 
-The traction changes apply automatically to every supported tire on the vehicle you drive, even at stock sizes. You do not need to buy a setup. Grip builds earlier on firm ground and dirt. Loose surfaces allow more slip. Ice, water and quicksand keep the game’s original behavior.
+Press **2** on the top row while driving, anywhere on the map. Drag the tire traction slider or use **Left/Right** to adjust it one percentage point at a time. **Home** returns to 100%. The change takes effect as you move the slider, including while driving. Press **2** again to close. This setting is free. Closing the panel saves your choice for the vehicles you drive on this PC.
 
-Each wheel keeps its fitted tire’s peak grip. The new response helps the vehicle pull away and turn before it starts sliding as far. Mud, snow, weather, chains and tire upgrades still matter. The source package includes measurements in `WheelTuning/TRACTION.md`.
+At **100%**, the fitted tires use the existing Wheel Tuning handling. **200%** doubles the forward and sideways friction coefficients on supported tires and surfaces. Mud, snow, weather, chains and tire upgrades still matter. Each driver chooses their own grip. For co-op traction, use matching versions and enable **Allow Mods** on the host. See [traction measurements](TRACTION.md) for the baseline handling.
 
 ## Controls
 
@@ -34,23 +34,23 @@ Each wheel keeps its fitted tire’s peak grip. The new response helps the vehic
 
 This Windows Steam build targets **27598189** with MelonLoader **0.7.3** and the **.NET 6 x64** runtime.
 
-Close the game. Run **Wheel-Tuning-1.4.0-Setup.exe**, check the detected game folder and choose **Install**. The installer can update a previous copy, add MelonLoader and supply its runtime. Start the game through Steam. The first launch can take longer while the loader prepares its libraries.
+Close the game. Run **Wheel-Tuning-1.5.0-Setup.exe**, check the detected game folder and choose **Install**. The installer can update a previous copy, add MelonLoader and supply its runtime. Start the game through Steam. The first launch can take longer while the loader prepares its libraries.
 
 If the publisher shared **Wheel-Tuning-Update.exe**, you can use that instead. Enter the GitHub project URL, check the game folder and choose **Install or update**. Use the same button for future releases. **Open ZIP** accepts the signed `Wheel-Tuning-Latest.zip` download. The manual mod ZIP has a different format.
 
 For manual installation with MelonLoader already set up, open **Manage → Browse local files** in Steam. Copy `Mods/WheelTuning.dll` from the release ZIP to the game’s `Mods` folder. Replace the older DLL so only one copy remains. Tire Shop can stay installed.
 
-To remove the mod, close the game and run **Wheel-Tuning-1.4.0-Uninstall.exe**. Clear the saved setups checkbox if you want to keep paid setups. Keep the loader if another mod needs it. You can also remove just `Mods/WheelTuning.dll` manually.
+To remove the mod, close the game and run **Wheel-Tuning-1.5.0-Uninstall.exe**. Clear the saved setups checkbox if you want to keep paid setups. Keep the loader if another mod needs it. You can also remove just `Mods/WheelTuning.dll` manually.
 
 ## Co-op
 
-Use **1.4.0** on the host and each guest for the same features. The host must enable **Allow Mods** when creating the lobby. Guests wait for host confirmation before the panel becomes available. Each driver pays from their own inventory. The host shares installed setups with participating drivers, including people who join later. Drafts stay local.
+Use **1.5.0** on the host and each guest for the same features. The host must enable **Allow Mods** when creating the lobby. Guests wait for host confirmation before the panel becomes available. Each driver pays from their own inventory. The host shares installed setups with participating drivers, including people who join later. Drafts stay local.
 
-Versions 1.3.0 and 1.4.0 use the same protocol for installed wheel dimensions. Earlier versions and unmodded guests do not receive those settings. A guest keeps the vehicle’s usual dimensions when the host lacks a compatible version or disables mods. Use matching vehicle and tire mods on each machine for consistent dimensions.
+Installed wheel dimensions remain compatible with peers using the same wheel protocol introduced in 1.3.0. A guest can use the traction slider once a compatible host acknowledges their vehicle. Use matching vehicle and tire mods on each machine for consistent dimensions.
 
 ## Saved setups
 
-Purchases are saved per vehicle model and game save under `UserData/WheelTuning`. Version 1.4.0 keeps the `presets-v3-*.json` files from 1.2.0 and 1.3.0, including paid track settings. Keep the entire directory with your game save when making backups.
+Purchases are saved per vehicle model and game save under `UserData/WheelTuning`. Version 1.5.0 keeps the `presets-v3-*.json` files from 1.2.0 and 1.3.0, including paid track settings. Keep the entire directory with your game save when making backups.
 
 If you still have the earlier global `presets.json`, the first active save imports it once at no charge. Values below stock become 100%, existing lift carries over, and track starts at 100%. Other saves and recreated slots have their own setups.
 
