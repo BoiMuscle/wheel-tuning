@@ -9,17 +9,47 @@ using System.Text.Json;
 namespace WheelTuning;
 
 internal readonly record struct WheelSettings(float Diameter, float Width, float Wheelbase,
-    float Lift = 0f, float Track = 1f)
+    float Lift = 0f, float Track = 1f, float Travel = 1f)
 {
     internal static readonly WheelSettings Default = new(1f, 1f, 1f);
     internal const float LegacyMaxDiameter = 1.4f, MaxDiameter = 2.8f;
     internal const float LegacyMaxWheelbase = 1.15f, MaxWheelbase = 1.725f;
+    internal const float MaxTravel = 2f;
 
     internal bool IsValid => Diameter is >= 1f and <= MaxDiameter
                           && Width is >= 1f and <= 1.60f
                           && Wheelbase is >= 1f and <= MaxWheelbase
                           && Lift is >= 0f and <= .30f
-                          && Track is >= 1f and <= 2f;
+                          && Track is >= 1f and <= 2f
+                          && Travel is >= 1f and <= MaxTravel;
+
+    // The v3 profile and interrupted orders both predate suspension travel.
+    // Default only an absent field. A present zero, null or malformed value
+    // is invalid and must not be mistaken for an old save.
+    internal static WheelSettings Read(JsonElement obj, bool migrating = false)
+    {
+        if (obj.ValueKind != JsonValueKind.Object) return default;
+        float Number(string field, float missing = float.NaN)
+        {
+            if (!obj.TryGetProperty(field, out var value)) return missing;
+            return value.ValueKind == JsonValueKind.Number && value.TryGetSingle(out float result)
+                ? result : float.NaN;
+        }
+        float diameter = Number("Diameter"), width = Number("Width"), wheelbase = Number("Wheelbase");
+        float lift = Number("Lift", migrating ? 0f : float.NaN);
+        float track = Number("Track", migrating ? 1f : float.NaN);
+        float travel = Number("Travel", 1f);
+        if (migrating)
+        {
+            // Only global presets supported dimensions below stock.
+            if (!(diameter is >= .8f and <= LegacyMaxDiameter && width >= .7f &&
+                  wheelbase is >= .85f and <= LegacyMaxWheelbase && track == 1f && travel == 1f)) return default;
+            diameter = Math.Max(1f, diameter);
+            width = Math.Max(1f, width);
+            wheelbase = Math.Max(1f, wheelbase);
+        }
+        return new WheelSettings(diameter, width, wheelbase, lift, track, travel);
+    }
 }
 
 internal sealed class WheelPresets
@@ -78,27 +108,8 @@ internal sealed class WheelPresets
         var next = new Dictionary<string, WheelSettings>();
         foreach (var row in doc.RootElement.EnumerateObject())
         {
-            var obj = row.Value;
-            if (string.IsNullOrWhiteSpace(row.Name) || obj.ValueKind != JsonValueKind.Object) continue;
-            float Number(string field, float missing = float.NaN)
-            {
-                if (!obj.TryGetProperty(field, out var value)) return missing;
-                return value.ValueKind == JsonValueKind.Number && value.TryGetSingle(out float result)
-                    ? result : float.NaN;
-            }
-            float diameter = Number("Diameter"), width = Number("Width"), wheelbase = Number("Wheelbase");
-            float lift = Number("Lift", migrating ? 0f : float.NaN);
-            float track = Number("Track", migrating ? 1f : float.NaN);
-            if (migrating)
-            {
-                // Clamp only dimensions supported by a previous release.
-                if (!(diameter is >= .8f and <= WheelSettings.LegacyMaxDiameter && width >= .7f &&
-                      wheelbase is >= .85f and <= WheelSettings.LegacyMaxWheelbase && track == 1f)) continue;
-                diameter = Math.Max(1f, diameter);
-                width = Math.Max(1f, width);
-                wheelbase = Math.Max(1f, wheelbase);
-            }
-            var value = new WheelSettings(diameter, width, wheelbase, lift, track);
+            if (string.IsNullOrWhiteSpace(row.Name)) continue;
+            var value = WheelSettings.Read(row.Value, migrating);
             if (value.IsValid && value != WheelSettings.Default) next[row.Name] = value;
         }
         return next;

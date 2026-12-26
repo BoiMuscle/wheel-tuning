@@ -1,4 +1,4 @@
-# Wheel Tuning 1.6.1 for over the hill
+# Wheel Tuning 1.7.0 for over the hill
 
 Park on the **large blue tarp outside the mechanic’s shop**. Center your vehicle on the tarp and stay in the driving view. If you’re already inside the mechanic’s menu, exit it first.
 
@@ -15,8 +15,13 @@ Choose **Apply for free** or press **Ctrl+F10** to save and install the whole se
 | Wheelbase | 100–172.5% | Distance between the front and rear axles. Above 115%, the front stays in place and extra length extends rearward |
 | Ride height | +0 to +30 cm | Chassis height above the fitted suspension |
 | Track width | 100–200% | Distance between the left and right wheel centers on each axle |
+| Suspension travel | 100–200% | Available wheel movement from full compression to full extension. Extra travel lets the wheel drop farther into a dip |
 
 The starting values of 100% and +0 cm use your fitted tires and suspension, including tires installed with Tire Shop. At 200% track width, the wheel centers on each axle are twice as far apart. Each side moves out equally. Tire width controls the width of the rubber separately. Wide setups can extend beyond the fenders.
+
+For boulders, raise **Suspension travel**. The range display lets you compare the setting with stock while parked. Choose **Apply for free**, then ease one wheel up a rock to see how far the opposite wheel can follow the ground. Use **Ride height** when you also want more chassis clearance.
+
+For example, the Burro we tested had 61 cm of fitted travel. At 200% it had 122 cm of total travel, kept its 36.6 cm of upward travel and gained 61 cm of downward reach.
 
 ## Tire grip
 
@@ -34,23 +39,23 @@ At **100%**, the fitted tires use the existing Wheel Tuning handling. **200%** d
 
 This Windows Steam build targets **27598189** with MelonLoader **0.7.3** and the **.NET 6 x64** runtime.
 
-Close the game. Run **Wheel-Tuning-1.6.1-Setup.exe**, check the detected game folder and choose **Install**. The installer can update a previous copy, add MelonLoader and supply its runtime. Start the game through Steam. The first launch can take longer while the loader prepares its libraries.
+Close the game. Run **Wheel-Tuning-1.7.0-Setup.exe**, check the detected game folder and choose **Install**. The installer can update a previous copy, add MelonLoader and supply its runtime. Start the game through Steam. The first launch can take longer while the loader prepares its libraries.
 
 If the publisher shared **Wheel-Tuning-Update.exe**, you can use that instead. Enter the GitHub project URL, check the game folder and choose **Install or update**. Use the same button for future releases. **Open ZIP** accepts the signed `Wheel-Tuning-Latest.zip` download. The manual mod ZIP has a different format.
 
 For manual installation with MelonLoader already set up, open **Manage → Browse local files** in Steam. Copy `Mods/WheelTuning.dll` from the release ZIP to the game’s `Mods` folder. Replace the older DLL so only one copy remains. Tire Shop can stay installed.
 
-To remove the mod, close the game and run **Wheel-Tuning-1.6.1-Uninstall.exe**. Clear the saved setups checkbox if you want to keep your settings. Keep the loader if another mod needs it. You can also remove just `Mods/WheelTuning.dll` manually.
+To remove the mod, close the game and run **Wheel-Tuning-1.7.0-Uninstall.exe**. Clear the saved setups checkbox if you want to keep your settings. Keep the loader if another mod needs it. You can also remove just `Mods/WheelTuning.dll` manually.
 
 ## Co-op
 
-Use **1.6.1** on the host and each guest for the full range. The host must enable **Allow Mods** when creating the lobby. Guests wait for host confirmation before the panel becomes available. The host shares applied setups with participating drivers, including people who join later. Drafts stay local.
+Use **1.7.0** on the host and each guest for the full range. The host must enable **Allow Mods** when creating the lobby. Guests wait for host confirmation before the panel becomes available. The host shares applied setups with participating drivers, including people who join later. Drafts stay local.
 
-With an older compatible host, tire diameter is limited to 140% and wheelbase to 115% for that session. Your full setup is saved for solo driving and updated lobbies. On a current host, older compatible guests see other vehicles at those earlier limits. Use matching vehicle and tire mods on each machine for consistent dimensions.
+Hosts from before suspension tuning use stock travel for the session. Versions that predate extended fitment also limit tire diameter to 140% and wheelbase to 115%. Your full setup is saved for solo driving and updated lobbies. Older guests can see only the settings their version supports. Use matching vehicle and tire mods on each machine for consistent dimensions.
 
 ## Saved setups
 
-Setups are saved per vehicle model and game save under `UserData/WheelTuning`. Existing `presets-v3-*.json` files carry forward, including settings you previously bought with Pebbles. Keep the entire directory with your game save when making backups.
+Setups are saved per vehicle model and game save under `UserData/WheelTuning`. Existing `presets-v3-*.json` files carry forward, including settings you previously bought with Pebbles. Earlier setups start at 100% suspension travel. Keep the entire directory with your game save when making backups.
 
 If you still have the earlier global `presets.json`, the first active save imports it once at no charge. Values below stock become 100%, existing lift carries over, and track starts at 100%. Other saves and recreated slots have their own setups.
 

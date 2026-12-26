@@ -9,13 +9,16 @@ namespace WheelTuning
 {
     internal sealed class WheelPanel
     {
-        private const int WheelbaseRow = 2, HeightRow = 3;
+        private const int WheelbaseRow = 2, HeightRow = 3, TravelRow = 5;
         private const int WheelbaseTicksPerUnit = 200; // Half a percentage point per tick.
-        private static readonly string[] Names = { "Tire diameter", "Tire width", "Wheelbase", "Ride height", "Track width" };
-        private static readonly int[] Minimum = { 100, 100, WheelbaseTicksPerUnit, 0, 100 };
+        private static readonly string[] Names = {
+            "Tire diameter", "Tire width", "Wheelbase", "Ride height", "Track width", "Suspension travel"
+        };
+        private static readonly int[] Minimum = { 100, 100, WheelbaseTicksPerUnit, 0, 100, 100 };
         private static readonly int[] Maximum = {
             (int)MathF.Round(WheelSettings.MaxDiameter * 100), 160,
-            (int)MathF.Round(WheelSettings.MaxWheelbase * WheelbaseTicksPerUnit), 30, 200
+            (int)MathF.Round(WheelSettings.MaxWheelbase * WheelbaseTicksPerUnit), 30, 200,
+            (int)MathF.Round(WheelSettings.MaxTravel * 100)
         };
         private readonly int[] values = (int[])Minimum.Clone();
         private readonly int[] draft = (int[])Minimum.Clone();
@@ -25,6 +28,8 @@ namespace WheelTuning
         internal float Wheelbase { get => (float)values[WheelbaseRow] / WheelbaseTicksPerUnit; set => SetValue(WheelbaseRow, value); }
         internal float Lift      { get => values[HeightRow] / 100f; set => SetValue(HeightRow, value); }
         internal float Track     { get => values[4] / 100f; set => SetValue(4, value); }
+        internal float Travel    { get => values[TravelRow] / 100f; set => SetValue(TravelRow, value); }
+        internal bool TravelSupported { get; set; } = true;
         internal bool IsOpen { get; private set; }
         // Set by the controller only while the local truck is eligible on the blue tarp.
         internal bool HasVehicle { get; set; }
@@ -56,18 +61,23 @@ namespace WheelTuning
         internal bool TryPreview(out WheelSettings draftFit)
         {
             draftFit = default;
-            if (!IsOpen || !HasVehicle || applying || !Changed || !Application.isFocused) return false;
+            if (!IsOpen || !HasVehicle || applying || !Application.isFocused) return false;
+            // The first five controls change the parked pose. Travel sets the
+            // dynamic limit and remains in the draft until Apply.
+            if (values.AsSpan(0, TravelRow).SequenceEqual(draft.AsSpan(0, TravelRow))) return false;
             draftFit = GetDraft();
             return draftFit.IsValid;
         }
         private WheelSettings GetDraft() => new(draft[0] / 100f, draft[1] / 100f,
-            (float)draft[WheelbaseRow] / WheelbaseTicksPerUnit, draft[HeightRow] / 100f, draft[4] / 100f);
+            (float)draft[WheelbaseRow] / WheelbaseTicksPerUnit, draft[HeightRow] / 100f,
+            draft[4] / 100f, draft[TravelRow] / 100f);
         private bool Changed => !values.AsSpan().SequenceEqual(draft);
         private bool CanApply => IsOpen && HasVehicle && !applying && Changed && TryApply != null;
 
         private const float PanelWidth = 414, Margin = 20;
         private const float TrackWidth = PanelWidth - Margin * 2, RowHeight = 68, RowTop = 90;
-        private static readonly float Footer = RowTop + RowHeight * Names.Length + 2;
+        private static readonly float RangeTop = RowTop + RowHeight * Names.Length;
+        private static readonly float Footer = RangeTop + 46;
         private static readonly float PanelHeight = Footer + 132;
         private const float GripFooter = RowTop + RowHeight + 2;
         private float Height => TractionOpen ? GripFooter + 82 : PanelHeight;
@@ -136,6 +146,7 @@ namespace WheelTuning
                 Wheelbase = proposed.Wheelbase;
                 Lift = proposed.Lift;
                 Track = proposed.Track;
+                Travel = proposed.Travel;
                 Close();
             }
             finally { applying = false; }
@@ -379,6 +390,8 @@ namespace WheelTuning
             Fill(Margin + progress - 6, top + 26, 12, 17, Back);
             Fill(Margin + progress - 4, top + 27, 8, 15, focused ? Accent : Text);
             Print(fine, Amount(i, min), Dim, Margin - 2, top + 43, 72, 22);
+            if (i == TravelRow)
+                Print(fine, "Illustrative range", Dim, Margin + 72, top + 43, TrackWidth - 144, 22, TextAnchor.MiddleCenter);
             Print(fine, Amount(i, max), Dim, PanelWidth - Margin - 70, top + 43, 72, 22, TextAnchor.MiddleRight);
         }
 
@@ -395,10 +408,28 @@ namespace WheelTuning
                 PanelWidth - Margin - 220, GripFooter + 16, 222, 46, TextAnchor.MiddleRight);
         }
 
+        private void DrawRange(string caption, int percent, float top, Color ink)
+        {
+            // A common scale compares travel limits without moving the parked
+            // chassis or implying the vehicle will sit any higher.
+            const float x = Margin + 72, full = TrackWidth - 126;
+            Print(fine, caption, ink, Margin - 2, top, 70, 18);
+            Fill(x, top + 7, full, 4, Chip);
+            Fill(x, top + 7, full * percent / Maximum[TravelRow], 4, ink);
+            Print(fine, percent + "%", ink, PanelWidth - Margin - 50, top, 52, 18, TextAnchor.MiddleRight);
+        }
+
         private void DrawFitmentControls()
         {
+            DrawRange("Stock", Minimum[TravelRow], RangeTop, Dim);
+            DrawRange("Selected", draft[TravelRow], RangeTop + 19, Active);
             Fill(Margin, Footer, TrackWidth, 1, Line);
             string state = !Changed ? "No changes" : PreviewVisible ? "Live preview" : "Changes pending";
+            if (draft[TravelRow] != values[TravelRow])
+                state = TravelSupported ? "Apply to test travel on uneven ground." :
+                    "This host uses stock travel. Apply saves your choice.";
+            else if (!TravelSupported && (selected == TravelRow || (!Changed && values[TravelRow] != Minimum[TravelRow])))
+                state = "This host uses stock travel.";
             Print(fine, state, Changed ? CanApply ? Active : Accent : Dim,
                 Margin - 2, Footer + 6, TrackWidth, 26);
             DrawButton(ResetButton, "Stock   [Home]", true);

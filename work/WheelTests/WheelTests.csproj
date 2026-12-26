@@ -11,5 +11,6 @@
     <Compile Include="..\WheelTuning\WheelTraction.cs" Link="WheelTraction.cs" />
     <Compile Include="..\WheelTuning\TractionPreference.cs" Link="TractionPreference.cs" />
     <Compile Include="..\WheelTuning\WheelPanel.cs" Link="WheelPanel.cs" />
+    <Compile Include="..\WheelTuning\SuspensionTravel.cs" Link="SuspensionTravel.cs" />
   </ItemGroup>
 </Project>

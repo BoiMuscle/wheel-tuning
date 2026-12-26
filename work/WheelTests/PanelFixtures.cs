@@ -62,7 +62,8 @@ namespace UnityEngine
         internal static int depth;
         internal static GUISkin skin = new();
         internal static readonly Dictionary<string, Rect> labels = new();
-        internal static void DrawTexture(Rect box, object texture) { }
+        internal static readonly List<Rect> fills = new();
+        internal static void DrawTexture(Rect box, object texture) => fills.Add(box);
         internal static void Label(Rect box, string text, GUIStyle style) => labels[text] = box;
     }
 }

@@ -3,7 +3,7 @@ using System.IO;
 using WheelTuning;
 
 int assertions = WireTests.Run() + BillingTests.Run() + PreviewTests.Run() + TractionTests.Run()
-    + TractionPreferenceTests.Run() + PanelTests.Run();
+    + TractionPreferenceTests.Run() + PanelTests.Run() + SuspensionTests.Run();
 var root = Path.Combine(Path.GetTempPath(), "wheel-tuning-test-" + Guid.NewGuid().ToString("N"));
 string path = Path.Combine(root, "presets.json");
 try
@@ -16,6 +16,7 @@ try
         throw new Exception("Expected error: " + label);
     }
     var stock = WheelSettings.Default;
+    Check(stock.Travel == 1f && stock.IsValid, "fresh setup has stock travel");
     var paid = new WheelSettings(1.10f, 1.20f, 1.05f, .15f, 1.17f);
     WheelPresets Open(string name, long born)
     {
@@ -37,6 +38,7 @@ try
         ""Short"":{""Diameter"":1.3,""Width"":1,""Wheelbase"":0.84},
         ""Large"":{""Diameter"":1.41,""Width"":1.3,""Wheelbase"":1},
         ""High"":{""Diameter"":1.3,""Width"":1,""Wheelbase"":1,""Lift"":0.31},
+        ""Travel"":{""Diameter"":1.3,""Width"":1,""Wheelbase"":1,""Travel"":1.5},
         ""Bad"":{""Diameter"":""NaN"",""Width"":1.3,""Wheelbase"":1},
         ""Infinite"":{""Diameter"":1e999,""Width"":1.3,""Wheelbase"":1},
         ""Empty"":null
@@ -47,7 +49,7 @@ try
     Check(presets.Get("Burro") == new WheelSettings(1.4f, 1f, 1f), "legacy three fields");
     var mammoth = new WheelSettings(1f, 1.3f, 1.05f, .15f);
     Check(presets.Get("Mammoth") == mammoth, "legacy four fields");
-    foreach (string car in new [] { "Down", "Small", "Narrow", "Short", "Large", "High", "Bad", "Infinite", "Empty" })
+    foreach (string car in new [] { "Down", "Small", "Narrow", "Short", "Large", "High", "Travel", "Bad", "Infinite", "Empty" })
         Check(presets.Get(car) == stock, "legacy limits " + car);
     var second = Open("B", 1);
     var reused = Open("A", 2);
@@ -57,6 +59,8 @@ try
     foreach (var bad in new [] { paid with { Track = .99f }, paid with { Track = 2.01f },
         paid with { Diameter = .8f }, paid with { Width = .95f }, paid with { Wheelbase = .87f },
         paid with { Lift = float.NaN }, paid with { Width = float.PositiveInfinity },
+        paid with { Travel = .99f }, paid with { Travel = 2.01f }, paid with { Travel = float.NaN },
+        paid with { Travel = float.PositiveInfinity },
         paid with { Wheelbase = 1.726f }, paid with { Diameter = 2.801f } })
         Throws<ArgumentOutOfRangeException>(() => presets.Commit("Burro", bad), "invalid purchase");
     Check(presets.Get("Burro") == new WheelSettings(1.4f, 1f, 1f), "invalid purchases rejected");
@@ -64,18 +68,29 @@ try
     var restored = Open("A", 1);
     Check(restored.Get("Burro") == paid, "all five purchased dimensions persisted");
     Check(restored.Get("Mammoth") == mammoth, "other vehicles preserved");
-    second.Commit("Burro", paid with { Track = 1.3f });
+    // Historical v3 paid and extended fits had five dimensions and no travel key.
+    File.WriteAllText(second.FilePath, @"{
+        ""Burro"":{""Diameter"":1.1,""Width"":1.2,""Wheelbase"":1.05,""Lift"":0.15,""Track"":1.3},
+        ""Sixteen"":{""Diameter"":2.8,""Width"":1.6,""Wheelbase"":1.725,""Lift"":0.3,""Track"":2}
+    }");
     Check(Path.GetFileName(second.FilePath).StartsWith("presets-v3-"), "v3 paid profile path retained");
     string previous = File.ReadAllText(second.FilePath);
     var updated = Open("B", 1);
     Check(updated.Get("Burro") == (paid with { Track = 1.3f }), "older paid v3 dimensions retained");
+    Check(updated.Get("Sixteen") == new WheelSettings(2.8f, 1.6f, 1.725f, .30f, 2f, 1f),
+        "five-field extended profile keeps all dimensions and defaults to stock travel");
     Check(File.ReadAllText(second.FilePath) == previous, "loading v3 never rewrites purchases");
     updated.Commit("Mammoth", paid with { Track = 2f });
     Check(Open("B", 1).Get("Mammoth") == (paid with { Track = 2f }), "200 percent track persisted");
-    var extended = new WheelSettings(2.8f, 1.6f, 1.725f, .30f, 2f);
+    var extended = new WheelSettings(2.8f, 1.6f, 1.725f, .30f, 2f, 2f);
     updated.Commit("Burro", extended);
     Check(Open("B", 1).Get("Burro") == extended, "extended diameter and half-percent wheelbase persist exactly");
     Check(Open("B", 1).Get("Mammoth") == (paid with { Track = 2f }), "larger Burro setup leaves other vehicles intact");
+    updated.Commit("Scout", stock with { Travel = 1.37f });
+    Check(Open("B", 1).Get("Scout") == (stock with { Travel = 1.37f }), "travel-only setup persists");
+    Check(Open("A", 1).Get("Scout") == stock, "travel stays with its profile");
+    updated.Commit("Scout", stock);
+    Check(Open("B", 1).Get("Scout") == stock, "travel reset persists");
     Check(Open("A", 1).Get("Burro") == paid, "other profile does not overwrite purchase");
     Check(Open("A", 2).Get("Burro") == stock, "reused slot stays clean");
     restored.Commit("Burro", stock);
@@ -101,10 +116,14 @@ try
     File.WriteAllText(reused.FilePath, @"{
         ""Down"":{""Diameter"":0.8,""Width"":1.4,""Wheelbase"":1,""Lift"":0,""Track"":1},
         ""NoTrack"":{""Diameter"":1.1,""Width"":1.4,""Wheelbase"":1,""Lift"":0},
-        ""BadTrack"":{""Diameter"":1.1,""Width"":1.4,""Wheelbase"":1,""Lift"":0,""Track"":2.01}
+        ""BadTrack"":{""Diameter"":1.1,""Width"":1.4,""Wheelbase"":1,""Lift"":0,""Track"":2.01},
+        ""ZeroTravel"":{""Diameter"":1.1,""Width"":1.4,""Wheelbase"":1,""Lift"":0,""Track"":1,""Travel"":0},
+        ""BadTravel"":{""Diameter"":1.1,""Width"":1.4,""Wheelbase"":1,""Lift"":0,""Track"":1,""Travel"":2.01},
+        ""NullTravel"":{""Diameter"":1.1,""Width"":1.4,""Wheelbase"":1,""Lift"":0,""Track"":1,""Travel"":null},
+        ""TextTravel"":{""Diameter"":1.1,""Width"":1.4,""Wheelbase"":1,""Lift"":0,""Track"":1,""Travel"":""1.5""}
     }");
     reused.Load();
-    foreach (string car in new [] { "Burro", "Down", "NoTrack", "BadTrack" })
+    foreach (string car in new [] { "Burro", "Down", "NoTrack", "BadTrack", "ZeroTravel", "BadTravel", "NullTravel", "TextTravel" })
         Check(reused.Get(car) == stock, "v3 rejects invalid or missing values " + car);
     File.WriteAllText(reused.FilePath, "null");
     Throws<InvalidDataException>(() => reused.Load(), "bad document");

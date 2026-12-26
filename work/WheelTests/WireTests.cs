@@ -272,7 +272,135 @@ internal static class WireTests
         Check(migrated.SubscribeTraction(100,three) == null && !migrated.CanAdjustTraction,
             "old host cannot authorize traction after migration");
         ExtendedFitment(Check);
+        SuspensionTravel(Check);
         return checks;
+    }
+
+    private static void SuspensionTravel(Action<bool, string> check)
+    {
+        var h = new WheelSeat(8,1,90);
+        var a = new WheelSeat(5,9,95);
+        var b = new WheelSeat(3,7,96);
+        var host = new WheelWire(h,8,1,123);
+        var guest = new WheelWire(a,8,1,456);
+        var legacy = new WheelWire(b,8,1,789); // v4 + v5 + traction, no travel
+        var stock = WheelSettings.Default;
+        var max = new WheelSettings(2.8f,1.6f,1.725f,.3f,2f,2f);
+        var oldMax = max with { Travel = 1f };
+        var tall = new WheelSettings(2.21f,1.3f,1.2f,.14f,1.25f,1.55f);
+        var oldTall = tall with { Travel = 1f };
+        check(WheelWire.Pack(max) == WheelWire.Pack(oldMax)
+            && WheelWire.Decode(WheelWire.Pack(max),out var seen) && seen == oldMax,
+            "v4/v5 remain five dimensions with neutral travel");
+        var roster = new List<(WheelSeat Seat, string Value)>();
+        var full = new Dictionary<WheelSeat,string>();
+        var grip = new Dictionary<WheelSeat,string>();
+        var travel = new Dictionary<WheelSeat,string>();
+        string h4 = host.Publish(max,roster);
+        string h5 = host.PublishFitment(max,full);
+        string t1 = host.PublishTraction(153,grip);
+        string s1 = host.PublishTravel(max,travel);
+        check(host.CanAdjustTravel && WheelWire.TravelProperty == "wheelTuning.travel.v1"
+            && s1.Length == 44 && s1.StartsWith("S1"), "independent travel property");
+        string c4 = guest.Subscribe(tall,h4);
+        full[a] = guest.SubscribeFitment(tall,h5);
+        grip[a] = guest.SubscribeTraction(184,t1);
+        string w1 = guest.SubscribeTravel(tall,s1);
+        check(w1.Length == 44 && w1.StartsWith("W1") && !guest.CanAdjustTravel
+            && !guest.TryGet(8,90,out _), "travel offer needs host approval");
+        roster.Add((a,c4));
+        roster.Add((b,legacy.Subscribe(oldMax,h4)));
+        full[b] = legacy.SubscribeFitment(oldMax,h5);
+        grip[b] = legacy.SubscribeTraction(114,t1);
+        h4 = host.Publish(max,roster);
+        h5 = host.PublishFitment(max,full);
+        t1 = host.PublishTraction(153,grip);
+        guest.Subscribe(tall,h4);
+        guest.SubscribeFitment(tall,h5);
+        guest.SubscribeTraction(184,t1);
+        check(guest.SubscribeTravel(tall,null) == null && !guest.CanAdjustTravel && guest.CanExtendFitment
+            && guest.CanAdjustTraction && guest.TryGet(8,90,out seen) && seen == oldMax
+            && host.TryGet(5,95,out seen) && seen == oldTall, "old host keeps all previous features");
+        check(guest.SubscribeTravel(tall,s1) == w1 && !guest.CanAdjustTravel,
+            "geometry acknowledgement alone cannot approve travel");
+        legacy.Subscribe(oldMax,h4);
+        legacy.SubscribeFitment(oldMax,h5);
+        legacy.SubscribeTraction(114,t1);
+        travel[a] = w1;
+        string ack = host.PublishTravel(max,travel);
+        check(ack == s1 + w1[10..] && guest.SubscribeTravel(tall,ack) == w1
+            && guest.CanAdjustTravel && guest.TryGet(8,90,out seen) && seen == max
+            && host.TryGet(5,95,out seen) && seen == tall && guest.TryGet(3,96,out seen) && seen == oldMax,
+            "mixed lobby isolates per-car travel");
+        check(legacy.TryGet(8,90,out seen) && seen == oldMax && legacy.TryGet(5,95,out seen)
+            && seen == oldTall && legacy.CanAdjustTraction && !legacy.CanAdjustTravel,
+            "older guest still receives v5 and traction");
+        foreach (float invalid in new[] { .99f, 2.01f, float.NaN, float.PositiveInfinity })
+        {
+            bool rejected = false;
+            try { host.PublishTravel(max with { Travel = invalid },travel); }
+            catch (ArgumentOutOfRangeException) { rejected = true; }
+            check(rejected, "invalid local travel rejected");
+        }
+        for (int p = 100; p <= 200; p++)
+        {
+            var drive = tall with { Travel = p / 100f };
+            var lead = max with { Travel = (300 - p) / 100f };
+            travel[a] = guest.SubscribeTravel(drive,ack);
+            check(host.Publish(lead,roster) == h4 && host.PublishFitment(lead,full) == h5
+                && host.PublishTraction(153,grip) == t1, "travel cannot change v4/v5 or grip");
+            ack = host.PublishTravel(lead,travel);
+            check(host.TryGet(5,95,out seen) && seen == drive && host.TryGetTraction(5,95,out var pct)
+                && pct == 184 && host.TryGet(3,96,out seen) && seen == oldMax, "guest travel step " + p);
+            check(guest.Subscribe(drive,h4) == c4 && !guest.CanAdjustTravel
+                && guest.SubscribeFitment(drive,h5) == full[a] && guest.SubscribeTraction(184,t1) == grip[a]
+                && guest.SubscribeTravel(drive,ack) == travel[a] && guest.CanAdjustTravel
+                && guest.TryGet(8,90,out seen) && seen == lead, "host travel step " + (300 - p));
+        }
+
+        // Corrupting or dropping the travel property must leave H4, H5 and T1 usable.
+        string Change(string s, int pos) => s[..pos] + "00000007" + s[(pos + 8)..];
+        foreach (var bad in new[] { null, grip[a], w1[..^1], w1 + w1, w1[..^1] + "\0", w1[..^2] + "63",
+            w1[..^2] + "C9", w1[..^2] + "ZZ", Change(w1,2), Change(w1,10), Change(w1,18), Change(w1,26),
+            Change(w1,34), new string('x',5000) })
+        {
+            travel[a] = bad;
+            check(host.PublishTravel(max,travel) == s1 && host.TryGet(5,95,out seen) && seen == oldTall
+                && host.TryGetTraction(5,95,out int pct) && pct == 184, "bad travel offer ignored");
+        }
+        travel.Remove(a);
+        travel[b] = w1;
+        check(host.PublishTravel(max,travel) == s1, "valid travel copied to wrong actor rejected");
+        travel[a] = w1;
+        ack = host.PublishTravel(max,travel);
+        foreach (var bad in new[] { null, t1, ack[..^1], ack + ack[^34..], ack[..^1] + "\0", ack[..^2] + "63",
+            ack[..^2] + "C9", Change(ack,2), Change(ack,10), Change(ack,18), Change(ack,26),
+            Change(ack,34), Change(ack,44), Change(ack,52), Change(ack,60), Change(ack,68),
+            ack[..10] + ack[44..] + ack[10..44], new string('0',5000) })
+        {
+            check(guest.SubscribeTravel(tall,bad) == null && !guest.CanAdjustTravel
+                && guest.TryGet(8,90,out seen) && seen == oldMax && guest.CanAdjustTraction
+                && guest.PeerCount == 2, "invalid travel snapshot revoked independently");
+            check(guest.SubscribeTravel(tall,ack) == w1 && guest.CanAdjustTravel,
+                "travel restores after valid snapshot");
+        }
+        var fresh = new WheelWire(a,8,1,457);
+        roster[0] = (a,fresh.Subscribe(tall,h4));
+        check(fresh.SubscribeTravel(tall,ack) == null && !fresh.CanAdjustTravel,
+            "replaced seat cannot reuse previous travel acknowledgement");
+        string renewed = host.Publish(max,roster);
+        check(host.PublishTravel(max,travel) == s1 && !host.TryGet(5,96,out _),
+            "replaced seat cannot reuse old travel offer");
+        fresh.Subscribe(tall,renewed);
+        travel[a] = fresh.SubscribeTravel(tall,s1);
+        fresh.SubscribeTravel(tall,host.PublishTravel(max,travel));
+        check(fresh.CanAdjustTravel && !fresh.CanAdjustTraction && !fresh.CanExtendFitment
+            && fresh.TryGet(8,90,out seen) && seen == WheelWire.LegacyFitment(max),
+            "travel can negotiate independently of v5 and grip");
+        roster.RemoveAt(0);
+        fresh.Subscribe(stock,host.Publish(stock,roster));
+        fresh.SubscribeTravel(stock,host.PublishTravel(stock,travel));
+        check(!fresh.CanAdjustTravel && !host.TryGet(5,95,out _), "departed travel removed");
     }
 
     private static void ExtendedFitment(Action<bool, string> check)

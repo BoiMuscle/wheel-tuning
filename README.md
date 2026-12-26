@@ -6,6 +6,8 @@ Open **Releases** and choose the release marked **Latest**. Download **Install-W
 
 Park on the mechanic’s blue tarp and press **1** to preview and apply wheel changes for free. Tire diameter goes up to **280%** of the fitted size. Wheelbase goes up to **172.5%** of the original span. Above 115%, the extra length extends behind the front axle. For co-op, update both PCs and enable **Allow Mods** in the lobby.
 
+Use **Suspension travel** for rock crawling. The slider runs from **100%** (fitted travel) to **200%**. Increasing it lets a wheel reach farther down as the opposite wheel climbs a boulder. Choose **Apply for free** to drive with the new setting.
+
 Press **2** anywhere in the driving view to adjust tire traction from **100% to 200%**. Drag for an immediate change, press **Home** for normal grip, and press **2** again to close and save. [Player guide](work/WheelTuning/README.md) · [Traction measurements](work/WheelTuning/TRACTION.md)
 
 ## Develop on a branch
