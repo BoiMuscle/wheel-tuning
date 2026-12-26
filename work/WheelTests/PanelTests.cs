@@ -86,7 +86,8 @@ internal static class PanelTests
         Check(panel.TractionOpen && !panel.IsOpen && Cursor.visible && Cursor.lockState == CursorLockMode.None,
             "2 opens off the tarp and captures the cursor");
         Check(GUI.labels.ContainsKey("Tire grip") && !GUI.labels.ContainsKey("Tire diameter") &&
-            !GUI.labels.ContainsKey("Suspension travel") && !GUI.labels.ContainsKey("Illustrative range"),
+            !GUI.labels.ContainsKey("Suspension travel") && !GUI.labels.ContainsKey("Illustrative range") &&
+            !GUI.labels.ContainsKey("Engine power"),
             "only grip controls are drawn");
         panel.Close();
         One();
@@ -178,6 +179,7 @@ internal static class PanelTests
             "sixth slider and travel comparison visible");
         Check(GaugeBar("Stock").width > 0 && GaugeBar("Selected").width == GaugeBar("Stock").width,
             "stock and selected ranges start equal");
+        Tick(k => k.upArrowKey.wasPressedThisFrame = true); // engine power
         Tick(k => k.upArrowKey.wasPressedThisFrame = true);
         Right();
         Check(!panel.TryPreview(out _) && panel.Travel == 1f && GUI.labels.ContainsKey("100%  to  101%"),
@@ -224,7 +226,66 @@ internal static class PanelTests
         Apply();
         Check(applies == 5 && panel.Travel == 1f && lastApplied == WheelSettings.Default, "reset travel to stock");
 
-        foreach (var (w, h) in new[] { (640, 480), (1280, 720), (3840, 2160) })
+        Check(panel.Power == 1f && panel.PowerSupported, "fresh engine power defaults to fitted output");
+        One();
+        Tick(k => k.upArrowKey.wasPressedThisFrame = true);
+        Right();
+        panel.PreviewVisible = true;
+        Tick();
+        Check(panel.Power == 1f && GUI.labels.ContainsKey("100%  to  101%") &&
+            GUI.labels.ContainsKey("Engine power changes after Apply.") && !GUI.labels.ContainsKey("Live preview") &&
+            !panel.TryPreview(out _), "engine-only step never previews a static mesh or writes installed power");
+        Tick(k => k.leftArrowKey.isPressed = true);
+        Tick(k => k.leftArrowKey.isPressed = true);
+        Check(GUI.labels.ContainsKey("No changes"), "engine lower limit is fitted power");
+        float engineY = y + 6 * 68 + 46;
+        for (int tick = 0; tick <= 100; tick++)
+        {
+            MouseAt(left + 374 * tick / 100f, engineY, true);
+            string amount = tick == 0 ? "No changes" : $"100%  to  {100 + tick}%";
+            Check(GUI.labels.ContainsKey(amount) && !panel.TryPreview(out _) && panel.Power == 1f &&
+                GaugeBar("Stock").width == GaugeBar("Selected").width, "power drag detent " + tick);
+        }
+        MouseAt(left + 374, engineY, false);
+        Right();
+        Check(GUI.labels.ContainsKey("100%  to  200%"), "cannot exceed twice fitted engine power");
+        panel.PowerSupported = false;
+        Tick();
+        Check(GUI.labels.ContainsKey("Host uses fitted power") &&
+            GUI.labels.ContainsKey("This host uses fitted power. Apply saves your choice."),
+            "older host explains the engine limit");
+        Apply();
+        var maxPower = WheelSettings.Default with { Power = 2f };
+        Check(lastApplied == maxPower && applies == 6 && panel.Power == 2f && panel.Travel == 1f &&
+            panel.TractionPercent == 102, "engine-only Apply changes neither travel nor grip");
+        Check(!new PreviewFit(WheelSettings.Default, maxPower).Visible && !new PreviewFit(maxTravel, maxPower).Visible,
+            "engine power and suspension travel differences cannot move a parked mesh");
+        One();
+        Check(panel.Power == 2f && GUI.labels.ContainsKey("Host uses fitted power"),
+            "a legacy host does not discard saved engine power");
+        panel.PowerSupported = true;
+        Tick(k => k.homeKey.wasPressedThisFrame = true);
+        Check(!panel.TryPreview(out _) && panel.Power == 2f && GUI.labels.ContainsKey("200%  to  100%"),
+            "Home drafts fitted power");
+        One();
+        One();
+        Check(panel.Power == 2f && GUI.labels.ContainsKey("No changes") &&
+            GUI.labels.ContainsKey("Relative to fitted engine"), "discarded reset leaves the original power installed");
+        Click("Stock   [Home]");
+        Right();
+        Check(panel.TryPreview(out draft) && draft.Power == 1f && draft.Diameter == 1.01f &&
+            new PreviewFit(maxPower, draft).Visible, "power and tire draft previews the tire dimensions");
+        Click("Stock   [Home]");
+        MouseAt(left + 187, travelY, true);
+        MouseAt(left + 187, travelY, false);
+        Check(GUI.labels.ContainsKey("Travel and power change after Apply.") && !panel.TryPreview(out _),
+            "combined engine and travel draft waits for Apply");
+        Click("Stock   [Home]");
+        Apply();
+        Check(lastApplied == WheelSettings.Default && panel.Power == 1f && panel.Travel == 1f,
+            "reset removes engine-only settings");
+
+        foreach (var (w, h) in new[] { (640, 480), (800, 600), (1280, 720), (1920, 1080), (3840, 2160) })
         {
             Screen.width = w;
             Screen.height = h;
@@ -235,9 +296,11 @@ internal static class PanelTests
             Check(GUI.fills.TrueForAll(r => r.x >= 0 && r.y >= 0 && r.x + r.width <= w && r.y + r.height <= h),
                 "control backgrounds fit viewport " + h);
             Rect row = GUI.labels["Suspension travel"];
+            Rect power = GUI.labels["Engine power"];
             Rect foot = GUI.labels["Apply for free   [Ctrl+F10]"];
-            Check(row.y > GUI.labels["Track width"].y && GaugeBar("Selected").y > row.y + row.height &&
-                GaugeBar("Selected").y < foot.y && GaugeBar("Stock").width > 0, "gauge fits above Apply " + h);
+            Check(row.y > GUI.labels["Track width"].y && GaugeBar("Stock").y > row.y + row.height &&
+                GaugeBar("Selected").y + GaugeBar("Selected").height < power.y && GaugeBar("Stock").width > 0 &&
+                power.y + power.height < foot.y, "travel gauge, engine slider and Apply are separate " + h);
             // Infer the slider endpoints from the rendered title and button.
             float pointerY = row.y + row.height * 34 / 24;
             float pointerX = foot.x + foot.width;
@@ -245,8 +308,12 @@ internal static class PanelTests
             MouseAt(pointerX, pointerY, false);
             Check(MathF.Abs(GaugeBar("Selected").width - GaugeBar("Stock").width * 2) <= 1,
                 "scaled travel drag reaches full range " + h);
+            float enginePointer = power.y + power.height * 34 / 24;
+            MouseAt(pointerX, enginePointer, true);
+            MouseAt(pointerX, enginePointer, false);
             Click("Apply for free   [Ctrl+F10]");
-            Check(lastApplied == maxTravel && !panel.IsOpen, "scaled Apply accepts travel " + h);
+            Check(lastApplied == (maxTravel with { Power = 2f }) && !panel.IsOpen,
+                "scaled Apply accepts both travel and engine power " + h);
             One();
             Click("Stock   [Home]");
             Click("Apply for free   [Ctrl+F10]");
@@ -254,6 +321,65 @@ internal static class PanelTests
         }
         Screen.width = 1920;
         Screen.height = 1080;
+        // Exercise an existing non-stock model rather than assuming all the
+        // other settings are still at their defaults when power is edited.
+        var fitted = new WheelSettings(1.473f, 1.234f, 1.374f, .165f, 1.582f, 1.713f);
+        panel.Diameter = fitted.Diameter;
+        panel.Width = fitted.Width;
+        panel.Wheelbase = fitted.Wheelbase;
+        panel.Lift = fitted.Lift;
+        panel.Track = fitted.Track;
+        panel.Travel = fitted.Travel;
+        One();
+        Check(GUI.labels.ContainsKey($"{123.4f:0.##}%") && GUI.labels.ContainsKey($"+{16.5f:0.##} cm"),
+            "older width and lift display their actual fractional values");
+        Tick(k => k.upArrowKey.wasPressedThisFrame = true);
+        Right();
+        Apply();
+        var powered = fitted with { Power = 1.01f };
+        Check(lastApplied == powered && !new PreviewFit(fitted, powered).Visible,
+            "power-only apply preserves the exact installed suspension and wheel settings");
+        One();
+        MouseAt(left + 374, engineY, true);
+        MouseAt(left + 374, engineY, false);
+        MouseAt(left + 187, travelY, true);
+        MouseAt(left + 187, travelY, false);
+        Check(!panel.TryPreview(out _), "travel and power alone leave fitted meshes untouched");
+        MouseAt(left + 187, y, true);
+        MouseAt(left + 187, y, false);
+        Check(panel.TryPreview(out draft) && draft.Power == 2f && draft.Travel == 1.5f && draft.Diameter == 1.9f,
+            "mixed settings share one draft");
+        var mixed = new PreviewFit(powered, draft);
+        var visualOnly = new PreviewFit(powered, powered with { Diameter = 1.9f });
+        var axle = FittedAxle.At(-1f, -1f, 1f);
+        Check(mixed.Visible && mixed.DiameterRatio == visualOnly.DiameterRatio &&
+            mixed.WidthRatio == visualOnly.WidthRatio && mixed.BodyRise(.42f) == visualOnly.BodyRise(.42f) &&
+            mixed.WheelRise(.42f) == visualOnly.WheelRise(.42f) && mixed.Lateral(.85f) == visualOnly.Lateral(.85f) &&
+            mixed.Longitudinal(axle) == visualOnly.Longitudinal(axle),
+            "power and travel have no effect on the geometry projected by a mixed preview");
+        One();
+        Check(panel.Power == powered.Power && panel.Travel == powered.Travel &&
+            panel.Diameter == powered.Diameter && lastApplied == powered, "discard keeps the fitted setup intact");
+        One();
+        Tick(k => k.homeKey.wasPressedThisFrame = true);
+        Check(panel.TryPreview(out draft) && draft == WheelSettings.Default,
+            "Home resets fractional presets as well as engine power");
+        One();
+        One();
+        Right();
+        Apply();
+        Check(lastApplied == (powered with { Diameter = 1.48f }),
+            "reopening after a canceled Home snaps only the row the driver edits");
+        panel.Width = 1.003f;
+        panel.Diameter = panel.Wheelbase = panel.Track = panel.Travel = panel.Power = 1f;
+        panel.Lift = 0f;
+        One();
+        Check(!panel.TryPreview(out _), "baseline that rounds to stock does not create a draft");
+        Click("Stock   [Home]");
+        Check(panel.TryPreview(out draft) && draft == WheelSettings.Default, "explicit reset of sub-tick differences");
+        Apply();
+        Check(panel.Width == 1f && lastApplied == WheelSettings.Default && !panel.IsOpen,
+            "explicit stock accepts even when all tick positions already match");
         Two();
         MouseAt(left + 374, y, true);
         panel.TractionAvailable = false;

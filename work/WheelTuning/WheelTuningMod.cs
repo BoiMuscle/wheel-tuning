@@ -7,7 +7,7 @@ using MelonLoader;
 using MelonLoader.Utils;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(WheelTuning.WheelTuningMod), "Wheel Tuning", "1.7.0", "Wheel Tuning contributors")]
+[assembly: MelonInfo(typeof(WheelTuning.WheelTuningMod), "Wheel Tuning", "1.8.0", "Wheel Tuning contributors")]
 [assembly: MelonGame("Funselektor", "over the hill")]
 
 namespace WheelTuning;
@@ -37,6 +37,9 @@ public sealed class WheelTuningMod : MelonMod
         internal readonly GameObject Root;
         internal WheelGeometry Geometry;
         private WheelTraction traction;
+        private WheelPower power;
+        private int powerOwner;
+        private uint powerCar;
         internal CarSlot(FusionPlayer player, GameObject root) { Player = player; Root = root; }
         internal bool Attached => Root && Player && Player.Object && Player.Object.IsValid &&
             Player.vehicleBase && Player.vehicleBase.gameObject == Root;
@@ -53,6 +56,37 @@ public sealed class WheelTuningMod : MelonMod
             traction = null;
         }
 
+        internal void SetPower(float multiplier)
+        {
+            if (multiplier == 1f)
+            {
+                StopPower();
+                return;
+            }
+            power ??= new WheelPower();
+            powerOwner = Player.Object.InputAuthority.Raw;
+            powerCar = Player.Object.Id.Raw;
+            power.Update(Player.vehicleBase, (int)MathF.Round(multiplier * 100f));
+        }
+
+        internal void StopPower()
+        {
+            if (power != null && power.Restore()) power = null;
+        }
+
+        internal void Advance(float seconds)
+        {
+            if (Geometry == null && power == null) return;
+            if (!Attached || !(Player.HasStateAuthority || Player.HasInputAuthority))
+            {
+                StopPower();
+                return;
+            }
+            if (power != null && (Player.Object.InputAuthority.Raw != powerOwner || Player.Object.Id.Raw != powerCar))
+                StopPower();
+            Geometry?.Advance(seconds);
+        }
+
         internal void ClearGeometry()
         {
             if (Geometry == null) return;
@@ -62,6 +96,7 @@ public sealed class WheelTuningMod : MelonMod
 
         internal void Clear()
         {
+            StopPower();
             StopTraction();
             ClearGeometry();
         }
@@ -94,7 +129,7 @@ public sealed class WheelTuningMod : MelonMod
             preview.RestoreFrame();
             UpdateGame();
         }
-        catch (Exception ex) { StopTraction(); LeaveTarp(); Report(ex); }
+        catch (Exception ex) { StopDrivingTuning(); LeaveTarp(); Report(ex); }
     }
 
     // End-of-frame normally removed the preview already. Also cover a
@@ -105,8 +140,7 @@ public sealed class WheelTuningMod : MelonMod
         {
             preview.RestoreFrame();
             foreach (var slot in cars.Values)
-                if (slot.Geometry != null && slot.Attached && (slot.Player.HasStateAuthority || slot.Player.HasInputAuthority))
-                    slot.Geometry.Advance(Time.fixedDeltaTime);
+                slot.Advance(Time.fixedDeltaTime);
         }
         catch (Exception ex) { Report(ex); }
     }
@@ -145,7 +179,11 @@ public sealed class WheelTuningMod : MelonMod
     {
         if (solo) return value;
         var fit = WheelNetwork.CanExtendFitment ? value : WheelWire.LegacyFitment(value);
-        return WheelNetwork.CanAdjustTravel ? fit : fit with { Travel = 1f };
+        return fit with
+        {
+            Travel = WheelNetwork.CanAdjustTravel ? fit.Travel : 1f,
+            Power = WheelNetwork.CanAdjustPower ? fit.Power : 1f
+        };
     }
 
     private void UpdateGame()
@@ -158,7 +196,7 @@ public sealed class WheelTuningMod : MelonMod
         }
         if (!localPlayer || localModel == null)
         {
-            StopTraction();
+            StopDrivingTuning();
             LeaveTarp();
             return;
         }
@@ -175,6 +213,7 @@ public sealed class WheelTuningMod : MelonMod
                 if (!panel.HasVehicle) SetPanel(presets.Get(localModel));
                 panel.HasVehicle = true;
                 panel.TravelSupported = session.IsSinglePlayer || WheelNetwork.CanAdjustTravel;
+                panel.PowerSupported = session.IsSinglePlayer || WheelNetwork.CanAdjustPower;
                 if (now >= messageUntil)
                     panel.NetworkStatus = localPlayer.vehicleBase.gameObject.name.Replace("Car_", "").Replace("(Clone)", "").Trim() + "  /  " +
                         (session.IsSinglePlayer ? "Mechanic tarp" : WheelNetwork.Status);
@@ -184,8 +223,8 @@ public sealed class WheelTuningMod : MelonMod
         panel.Update();
         if (now < nextApply) { UpdateTraction(session, authorized); return; }
         nextApply = now + .15f;
-        if (!session || !session.NetworkRunner || !session.NetworkRunner.IsRunning) { StopTraction(); return; }
-        // Only applied dimensions and the driver's live grip setting go on the wire.
+        if (!session || !session.NetworkRunner || !session.NetworkRunner.IsRunning) { StopDrivingTuning(); return; }
+        // Only applied setups and the driver's live grip setting go on the wire.
         var requested = ReadyProfile() ? presets.Get(localModel) : WheelSettings.Default;
         bool solo = session.IsSinglePlayer;
         if (networkingReady) WheelNetwork.Tick(localPlayer, requested, panel.TractionPercent);
@@ -198,6 +237,7 @@ public sealed class WheelTuningMod : MelonMod
             var slot = pair.Value;
             if (!slot.Attached || slot.Player.Runner != session.NetworkRunner)
             {
+                slot.StopPower();
                 slot.ClearGeometry();
                 continue;
             }
@@ -208,11 +248,14 @@ public sealed class WheelTuningMod : MelonMod
                 target = shared;
             try
             {
+                bool authority = slot.Player.HasStateAuthority || slot.Player.HasInputAuthority;
+                slot.SetPower(localAllowed && authority && target.IsValid ? target.Power : 1f);
+                target = target with { Power = 1f };
                 if (target == WheelSettings.Default || !target.IsValid) slot.ClearGeometry();
                 else
                 {
                     slot.Geometry ??= new WheelGeometry(slot.Root);
-                    slot.Geometry.Apply(target, slot.Player.HasStateAuthority || slot.Player.HasInputAuthority);
+                    slot.Geometry.Apply(target, authority);
                 }
             }
             catch (Exception ex) { Report(ex); }
@@ -221,7 +264,7 @@ public sealed class WheelTuningMod : MelonMod
 
     private void UpdateTraction(OverlandNetworkRunner session, bool authorized)
     {
-        if (!authorized) { StopTraction(); return; }
+        if (!authorized) { StopDrivingTuning(); return; }
         bool solo = session.IsSinglePlayer;
         bool adjustable = solo || WheelNetwork.CanAdjustTraction;
         if (!adjustable) panel.TractionAvailable = false;
@@ -247,10 +290,14 @@ public sealed class WheelTuningMod : MelonMod
         }
     }
 
-    private void StopTraction()
+    private void StopDrivingTuning()
     {
         panel.TractionAvailable = false;
-        foreach (var slot in cars.Values) slot.StopTraction();
+        foreach (var slot in cars.Values)
+        {
+            slot.StopPower();
+            slot.StopTraction();
+        }
     }
 
     private bool MayTune(OverlandNetworkRunner session) => session && session.NetworkRunner &&
@@ -299,6 +346,7 @@ public sealed class WheelTuningMod : MelonMod
         panel.Lift = value.Lift;
         panel.Track = value.Track;
         panel.Travel = value.Travel;
+        panel.Power = value.Power;
     }
 
     private bool Apply(WheelSettings proposed)

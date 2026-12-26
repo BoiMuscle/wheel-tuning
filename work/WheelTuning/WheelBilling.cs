@@ -20,7 +20,7 @@ internal sealed class WheelBilling
         receipt = presets.FilePath + ".pending";
     }
 
-    private static bool LegacyFit(WheelSettings value) => value.IsValid && value.Travel == 1f &&
+    private static bool LegacyFit(WheelSettings value) => value.IsValid && value.Travel == 1f && value.Power == 1f &&
         value.Diameter <= WheelSettings.LegacyMaxDiameter && value.Wheelbase <= WheelSettings.LegacyMaxWheelbase;
 
     // False means inventory is still loading. Never guess the outcome from an

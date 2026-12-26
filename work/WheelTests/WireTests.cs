@@ -273,7 +273,140 @@ internal static class WireTests
             "old host cannot authorize traction after migration");
         ExtendedFitment(Check);
         SuspensionTravel(Check);
+        EnginePower(Check);
         return checks;
+    }
+
+    private static void EnginePower(Action<bool, string> check)
+    {
+        var h = new WheelSeat(8,1,90);
+        var a = new WheelSeat(5,9,95);
+        var b = new WheelSeat(3,7,96);
+        var host = new WheelWire(h,8,1,123);
+        var guest = new WheelWire(a,8,1,456);
+        var old = new WheelWire(b,8,1,789); // deliberately speaks only 1.7 channels
+        var baseHost = new WheelSettings(2.8f,1.6f,1.725f,.3f,2f,1.44f);
+        var baseGuest = new WheelSettings(2.11f,1.2f,1.36f,.06f,1.24f,1.79f);
+        var leader = baseHost with { Power = 1.75f };
+        var driver = baseGuest with { Power = 2f };
+        var stock = WheelSettings.Default;
+        var roster = new List<(WheelSeat Seat, string Value)>();
+        var exact = new Dictionary<WheelSeat,string>();
+        var grip = new Dictionary<WheelSeat,string>();
+        var travel = new Dictionary<WheelSeat,string>();
+        var engine = new Dictionary<WheelSeat,string>();
+        string h4 = host.Publish(leader,roster);
+        string h5 = host.PublishFitment(leader,exact);
+        string t1 = host.PublishTraction(116,grip);
+        string s1 = host.PublishTravel(leader,travel);
+        string p1 = host.PublishPower(leader,engine);
+        check(WheelWire.PowerProperty == "wheelTuning.power.v1" && p1.StartsWith("P1") && p1.Length == 44
+            && host.CanAdjustPower && WheelWire.Pack(leader) == WheelWire.Pack(baseHost), "separate power channel");
+        string c4 = guest.Subscribe(driver,h4);
+        roster.Add((a,c4));
+        exact[a] = guest.SubscribeFitment(driver,h5);
+        grip[a] = guest.SubscribeTraction(188,t1);
+        travel[a] = guest.SubscribeTravel(driver,s1);
+        string e1 = guest.SubscribePower(driver,p1);
+        check(e1.StartsWith("E1") && e1.Length == 44 && !guest.CanAdjustPower
+            && !guest.TryGet(8,90,out _), "power waits for approval");
+        roster.Add((b,old.Subscribe(baseHost,h4)));
+        exact[b] = old.SubscribeFitment(baseHost,h5);
+        grip[b] = old.SubscribeTraction(107,t1);
+        travel[b] = old.SubscribeTravel(baseHost,s1);
+        h4 = host.Publish(leader,roster);
+        h5 = host.PublishFitment(leader,exact);
+        t1 = host.PublishTraction(116,grip);
+        s1 = host.PublishTravel(leader,travel);
+        void Receive(WheelWire client, WheelSettings local)
+        {
+            client.Subscribe(local,h4);
+            client.SubscribeFitment(local,h5);
+            client.SubscribeTraction(188,t1);
+            client.SubscribeTravel(local,s1);
+        }
+        Receive(guest,driver);
+        Receive(old,baseHost);
+        check(guest.SubscribePower(driver,null) == null && !guest.CanAdjustPower
+            && guest.TryGet(8,90,out var seen) && seen == baseHost && guest.CanAdjustTraction
+            && guest.CanAdjustTravel && guest.CanExtendFitment, "1.7 host keeps stock power, full travel and grip");
+        check(guest.SubscribePower(driver,p1) == e1 && !guest.CanAdjustPower,
+            "privileges do not cross channels");
+        engine[a] = e1;
+        string ack = host.PublishPower(leader,engine);
+        check(ack == p1 + e1[10..] && guest.SubscribePower(driver,ack) == e1 && guest.CanAdjustPower
+            && guest.TryGet(8,90,out seen) && seen == leader && host.TryGet(5,95,out seen) && seen == driver
+            && guest.TryGet(3,96,out seen) && seen == baseHost, "mixed room keeps independent applied settings");
+        check(!old.CanAdjustPower && old.TryGet(5,95,out seen) && seen == baseGuest && old.CanAdjustTravel
+            && old.TryGetTraction(5,95,out var amount) && amount == 188, "old guest only sees supported values");
+        foreach (float bad in new[] { .999f, 2.001f, float.NaN, float.PositiveInfinity })
+        {
+            bool rejected = false;
+            try { guest.SubscribePower(driver with { Power = bad },ack); }
+            catch (ArgumentOutOfRangeException) { rejected = true; }
+            check(rejected, "invalid local power rejected before rounding");
+        }
+        for (int i = 100; i <= 200; ++i)
+        {
+            var left = baseHost with { Power = (300 - i) / 100f };
+            var right = baseGuest with { Power = i / 100f };
+            engine[a] = guest.SubscribePower(right,ack);
+            check(host.Publish(left,roster) == h4 && host.PublishFitment(left,exact) == h5
+                && host.PublishTraction(116,grip) == t1 && host.PublishTravel(left,travel) == s1,
+                "changing power alone keeps all legacy bytes");
+            ack = host.PublishPower(left,engine);
+            check(host.TryGet(5,95,out seen) && seen == right && host.TryGetTraction(5,95,out int pct)
+                && pct == 188 && host.TryGet(3,96,out seen) && seen == baseHost, "driver power " + i);
+            Receive(guest,right);
+            check(!guest.CanAdjustPower && guest.SubscribePower(right,ack) == engine[a] && guest.CanAdjustPower
+                && guest.TryGet(8,90,out seen) && seen == left, "host power " + (300 - i));
+        }
+
+        // Malformed properties must not invalidate other negotiated channels.
+        string Change(string s, int pos) => s[..pos] + "00000007" + s[(pos + 8)..];
+        foreach (var bad in new[] { null, grip[a], travel[a], e1[..^1], e1 + e1, e1[..^1] + "\0",
+            e1[..^2] + "63", e1[..^2] + "C9", e1[..^2] + "ZZ", Change(e1,2), Change(e1,10),
+            Change(e1,18), Change(e1,26), Change(e1,34), new string('x',5000) })
+        {
+            engine[a] = bad;
+            check(host.PublishPower(leader,engine) == p1 && host.TryGet(5,95,out seen) && seen == baseGuest
+                && host.TryGetTraction(5,95,out int pct) && pct == 188, "invalid power offer ignored");
+        }
+        engine.Remove(a);
+        engine[b] = e1;
+        check(host.PublishPower(leader,engine) == p1, "offer cannot set a different car's power");
+        engine[a] = e1;
+        ack = host.PublishPower(leader,engine);
+        foreach (var bad in new[] { null, t1, s1, ack[..^1], ack + ack[^34..], ack[..^1] + "\0",
+            ack[..^2] + "63", ack[..^2] + "C9", Change(ack,2), Change(ack,10), Change(ack,18),
+            Change(ack,26), Change(ack,34), Change(ack,44), Change(ack,52), Change(ack,60), Change(ack,68),
+            ack[..10] + ack[44..] + ack[10..44], new string('0',5000) })
+        {
+            check(guest.SubscribePower(driver,bad) == null && !guest.CanAdjustPower && guest.CanAdjustTravel
+                && guest.TryGet(8,90,out seen) && seen == baseHost && guest.CanAdjustTraction
+                && guest.PeerCount == 2, "bad power snapshot leaves 1.7 features active");
+            check(guest.SubscribePower(driver,ack) == e1 && guest.CanAdjustPower, "fresh power ack restored");
+        }
+        foreach (var replacement in new[] { a, a with { Car = 1234 }, a with { Actor = 16 } })
+        {
+            var next = new WheelWire(replacement,8,1,replacement == a ? 457u : 456u);
+            roster[0] = (replacement,next.Subscribe(stock,h4));
+            check(next.SubscribePower(stock,ack) == null && !next.CanAdjustPower, "old power ack on replacement");
+            string renewed = host.Publish(leader,roster);
+            engine.Clear();
+            engine[replacement] = e1;
+            check(host.PublishPower(leader,engine) == p1 && host.TryGet(a.Owner,replacement.Car,out seen)
+                && seen == stock, "replacement cannot inherit power offer");
+            next.Subscribe(stock,renewed);
+            engine[replacement] = next.SubscribePower(stock,p1);
+            next.SubscribePower(stock,host.PublishPower(leader,engine));
+            check(next.CanAdjustPower && host.TryGet(a.Owner,replacement.Car,out seen) && seen.Power == 1f,
+                "stock engine gets fresh acknowledgement");
+        }
+        roster.RemoveAt(0);
+        guest.Subscribe(stock,host.Publish(stock,roster));
+        guest.SubscribePower(stock,host.PublishPower(stock,engine));
+        check(!guest.CanAdjustPower && !host.TryGet(5,95,out _), "departed engine seat removed");
     }
 
     private static void SuspensionTravel(Action<bool, string> check)

@@ -28,7 +28,12 @@ namespace MelonLoader
 {
     internal static class MelonLogger
     {
-        public static void Warning(string msg) => throw new Exception("Unexpected traction warning " + msg);
+        internal static bool AllowPowerWarning;
+        public static void Warning(string msg)
+        {
+            if (AllowPowerWarning && msg.StartsWith("Engine power adjustment unavailable:", StringComparison.Ordinal)) return;
+            throw new Exception("Unexpected warning " + msg);
+        }
     }
 }
 

@@ -22,9 +22,9 @@ internal readonly record struct FittedAxle(float FromMidpoint, float BehindFront
 // already refer to the fitted (100%) wheels, including any Tire Shop refit.
 internal readonly record struct PreviewFit(WheelSettings Installed, WheelSettings Draft)
 {
-    // Travel changes the suspension limits under load, not the static mesh.
+    // Only the five wheel dimensions affect the parked pose.
     internal bool Visible => Installed.IsValid && Draft.IsValid &&
-        Installed != (Draft with { Travel = Installed.Travel });
+        Installed != (Draft with { Travel = Installed.Travel, Power = Installed.Power });
     internal float DiameterRatio => Draft.Diameter / Installed.Diameter;
     internal float WidthRatio => Draft.Width / Installed.Width;
     internal float Lateral(float fromAxleCenter) => fromAxleCenter * (Draft.Track - Installed.Track);
