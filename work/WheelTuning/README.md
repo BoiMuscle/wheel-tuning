@@ -1,4 +1,4 @@
-# Wheel Tuning 1.6.0 for over the hill
+# Wheel Tuning 1.6.1 for over the hill
 
 Park on the **large blue tarp outside the mechanic’s shop**. Center your vehicle on the tarp and stay in the driving view. If you’re already inside the mechanic’s menu, exit it first.
 
@@ -6,7 +6,7 @@ When **Wheel tuning [1]** appears in the upper right, press **1** on the top row
 
 Drag the sliders to preview the setup on your vehicle. Only you see the preview.
 
-Choose **Apply for free** or press **Ctrl+F10** to save and install the whole setup, even with zero Pebbles. Press **1** or choose **Discard** to cancel.
+Choose **Apply for free** or press **Ctrl+F10** to save and install the whole setup, even with zero Pebbles. The preview is immediate. When you apply a larger tire or a lift, the truck rises over a few seconds so its suspension can settle. Press **1** or choose **Discard** to cancel a preview.
 
 | Slider | Range | What changes |
 | --- | --- | --- |
@@ -34,17 +34,17 @@ At **100%**, the fitted tires use the existing Wheel Tuning handling. **200%** d
 
 This Windows Steam build targets **27598189** with MelonLoader **0.7.3** and the **.NET 6 x64** runtime.
 
-Close the game. Run **Wheel-Tuning-1.6.0-Setup.exe**, check the detected game folder and choose **Install**. The installer can update a previous copy, add MelonLoader and supply its runtime. Start the game through Steam. The first launch can take longer while the loader prepares its libraries.
+Close the game. Run **Wheel-Tuning-1.6.1-Setup.exe**, check the detected game folder and choose **Install**. The installer can update a previous copy, add MelonLoader and supply its runtime. Start the game through Steam. The first launch can take longer while the loader prepares its libraries.
 
 If the publisher shared **Wheel-Tuning-Update.exe**, you can use that instead. Enter the GitHub project URL, check the game folder and choose **Install or update**. Use the same button for future releases. **Open ZIP** accepts the signed `Wheel-Tuning-Latest.zip` download. The manual mod ZIP has a different format.
 
 For manual installation with MelonLoader already set up, open **Manage → Browse local files** in Steam. Copy `Mods/WheelTuning.dll` from the release ZIP to the game’s `Mods` folder. Replace the older DLL so only one copy remains. Tire Shop can stay installed.
 
-To remove the mod, close the game and run **Wheel-Tuning-1.6.0-Uninstall.exe**. Clear the saved setups checkbox if you want to keep your settings. Keep the loader if another mod needs it. You can also remove just `Mods/WheelTuning.dll` manually.
+To remove the mod, close the game and run **Wheel-Tuning-1.6.1-Uninstall.exe**. Clear the saved setups checkbox if you want to keep your settings. Keep the loader if another mod needs it. You can also remove just `Mods/WheelTuning.dll` manually.
 
 ## Co-op
 
-Use **1.6.0** on the host and each guest for the full range. The host must enable **Allow Mods** when creating the lobby. Guests wait for host confirmation before the panel becomes available. The host shares applied setups with participating drivers, including people who join later. Drafts stay local.
+Use **1.6.1** on the host and each guest for the full range. The host must enable **Allow Mods** when creating the lobby. Guests wait for host confirmation before the panel becomes available. The host shares applied setups with participating drivers, including people who join later. Drafts stay local.
 
 With an older compatible host, tire diameter is limited to 140% and wheelbase to 115% for that session. Your full setup is saved for solo driving and updated lobbies. On a current host, older compatible guests see other vehicles at those earlier limits. Use matching vehicle and tire mods on each machine for consistent dimensions.
 

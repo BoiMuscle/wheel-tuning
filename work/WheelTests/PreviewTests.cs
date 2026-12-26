@@ -55,6 +55,38 @@ internal static class PreviewTests
         Near(maximum.DiameterRatio, 2.8f, "maximum wheel mesh diameter");
         Near(r + maximum.WheelRise(r), 1.26224f, "maximum fitted radius at the contact patch");
         Near(maximum.BodyRise(r), 1.11144f, "maximum diameter plus lift");
+        var low = new WheelHeight(1f, 0f);
+        var high = new WheelHeight(2.8f, .3f);
+        Check(low.Step(high, r, 0f) == low, "no growth during a paused physics step");
+        Check(low.Step(high, r, float.NaN) == low, "invalid timestep ignored");
+        Check(high.Step(high, r, .02f) == high, "steady target does not compound");
+        Check(high.Step(low, r, .02f) == low, "stock reset leaves gravity to seat the car");
+        var lag = low.Step(high, r, 3f);
+        Near((lag.Diameter - 1f) * r + lag.Lift, .015f, "long step cannot inject a large force");
+        foreach (int hz in new[] { 30, 50, 60, 120 })
+        {
+            var height = low;
+            for (int step = 1; step <= hz * 4; step++)
+            {
+                var previous = height;
+                height = height.Step(high, r, 1f / hz);
+                float growth = (height.Diameter - previous.Diameter) * r + height.Lift - previous.Lift;
+                Check(growth >= 0f && growth <= .30f / hz + .000001f, "bounded growth per physics tick");
+                if (step == hz)
+                {
+                    Near((height.Diameter - 1f) * r + height.Lift, .30f, "speed independent of fixed timestep");
+                    var current = max with { Diameter = height.Diameter, Lift = height.Lift };
+                    var reopened = new PreviewFit(current, stock);
+                    Near(reopened.BodyRise(r), -.30f, "reopened draft relative to physical fit");
+                    Near(height.Diameter * reopened.DiameterRatio, 1f, "reopened mesh at stock");
+                    Check(height.Step(low, r, 1f / hz) == low, "cancel growth before reaching target");
+                }
+            }
+            Check(height == high, "maximum reached exactly without drift");
+        }
+        var retarget = new WheelHeight(1.7f, .2f).Step(new WheelHeight(2.8f, 0f), r, .02f);
+        Near((retarget.Diameter - 1.7f) * r, .006f, "lift reduction cannot conceal a sudden radius increase");
+        Check(retarget.Lift < .2f && retarget.Lift > 0f, "opposing lift interpolated proportionally");
 
         // Deliberately offset the chassis origin from the axle midpoint.
         // A four metre wheelbase at 115% has a 30 cm shift at both ends.

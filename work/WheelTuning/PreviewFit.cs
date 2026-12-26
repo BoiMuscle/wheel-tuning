@@ -30,3 +30,20 @@ internal readonly record struct PreviewFit(WheelSettings Installed, WheelSetting
     internal float WheelRise(float fittedRadius) => fittedRadius * (Draft.Diameter - Installed.Diameter);
     internal float BodyRise(float meanFittedRadius) => WheelRise(meanFittedRadius) + (Draft.Lift - Installed.Lift);
 }
+
+// Limit how far a growing tire can push into the ground per physics step.
+// A combined lift and diameter change shares one 30 cm/s allowance.
+internal readonly record struct WheelHeight(float Diameter, float Lift)
+{
+    internal WheelHeight Step(WheelHeight target, float radius, float seconds)
+    {
+        float dd = target.Diameter - Diameter, dl = target.Lift - Lift;
+        float growth = MathF.Max(0f, dd) * radius + MathF.Max(0f, dl);
+        if (growth <= 0f) return target;
+        if (!(seconds > 0f)) return this;
+        float allowed = .30f * MathF.Min(seconds, .05f);
+        if (growth <= allowed) return target;
+        float fraction = allowed / growth;
+        return new(Diameter + fraction * dd, Lift + fraction * dl);
+    }
+}

@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Wheel Tuning Uninstaller")]
 [assembly: AssemblyDescription("Remove Wheel Tuning from over the hill on Windows")]
 [assembly: AssemblyProduct("Wheel Tuning")]
-[assembly: AssemblyVersion("1.6.0.0")]
-[assembly: AssemblyFileVersion("1.6.0.0")]
+[assembly: AssemblyVersion("1.6.1.0")]
+[assembly: AssemblyFileVersion("1.6.1.0")]
 
 namespace WheelSetup
 {

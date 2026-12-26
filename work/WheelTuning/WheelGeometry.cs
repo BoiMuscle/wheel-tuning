@@ -20,6 +20,8 @@ internal sealed class WheelGeometry
     private float wheelbase, cachedBase, axleTolerance;
     private float lastSpacing = 1f, lastTrack = 1f, lastLift, lastDiameter = 1f, lastWidth = 1f;
     private bool initialized, hasPhysics, fitting;
+    private bool growing;
+    private WheelHeight requested;
     private string lastLog;
     public string Status { get; private set; } = "Waiting for wheels";
 
@@ -403,7 +405,8 @@ internal sealed class WheelGeometry
         return false;
     }
 
-    public bool Apply(float diameterScale, float widthScale, float wheelbaseScale, float liftMeters, float trackScale)
+    public bool Apply(float diameterScale, float widthScale, float wheelbaseScale, float liftMeters, float trackScale,
+                      bool canSeatBody)
     {
         if (!car || !float.IsFinite(diameterScale) || !float.IsFinite(widthScale) ||
             !float.IsFinite(wheelbaseScale) || !float.IsFinite(liftMeters) ||
@@ -421,10 +424,33 @@ internal sealed class WheelGeometry
             }
             return false;
         }
-        Adjust(Math.Clamp(diameterScale, 1f, WheelSettings.MaxDiameter), Math.Clamp(widthScale, 1f, 1.60f),
-               Math.Clamp(wheelbaseScale, 1f, WheelSettings.MaxWheelbase), Math.Clamp(liftMeters, 0f, .30f),
-               Math.Clamp(trackScale, 1f, 2.00f));
+        float diameter = Math.Clamp(diameterScale, 1f, WheelSettings.MaxDiameter);
+        float lift = Math.Clamp(liftMeters, 0f, .30f);
+        requested = new WheelHeight(diameter, lift);
+        var current = new WheelHeight(lastDiameter, lastLift);
+        var body = canSeatBody && hasPhysics && vehicle ? vehicle.cachedRigidbody : null;
+        growing = body && !body.isKinematic && (diameter > lastDiameter || lift > lastLift);
+        if (growing) { diameter = current.Diameter; lift = current.Lift; }
+        Adjust(diameter, Math.Clamp(widthScale, 1f, 1.60f),
+               Math.Clamp(wheelbaseScale, 1f, WheelSettings.MaxWheelbase), lift, Math.Clamp(trackScale, 1f, 2.00f));
         return true;
+    }
+
+    internal WheelSettings CurrentFit(WheelSettings fallback) => initialized ?
+        new WheelSettings(lastDiameter, lastWidth, lastSpacing, lastLift, lastTrack) : fallback;
+
+    // VPP can eject a car if a newly enlarged tire starts below ground.
+    // Let the springs follow the new dimensions. Never move the rigidbody.
+    internal void Advance(float seconds)
+    {
+        if (!growing || fitting || !initialized || !car || !vehicle || !vehicle.initialized) return;
+        var body = vehicle.cachedRigidbody;
+        if (!body || body.isKinematic) return;
+        float radius = 0f;
+        foreach (var c in corners) radius = MathF.Max(radius, c.radius);
+        var next = new WheelHeight(lastDiameter, lastLift).Step(requested, radius, seconds);
+        growing = next != requested;
+        Adjust(next.Diameter, lastWidth, lastSpacing, next.Lift, lastTrack);
     }
 
     private void Resize(float diameter, float width, bool refitted = false)
@@ -465,6 +491,7 @@ internal sealed class WheelGeometry
         lastSpacing = spacing;
         lastTrack = track;
         lastLift = lift;
+        if (growing) return;
         var first = corners[0];
         Status = hasPhysics && vehicle && vehicle.initialized
             ? $"{vehicle.GetWheelRadius(first.index) * 2f / .0254f:F1}\" diameter  |  {first.ReadWidth() * 100f:F1} cm wide  |  {wheelbase * spacing:F2} m wheelbase"
@@ -504,6 +531,7 @@ internal sealed class WheelGeometry
 
     public void Restore()
     {
+        growing = false;
         if (!initialized) return;
         if (vehicle) activeCars.Remove(vehicle.GetInstanceID());
         if (car) Adjust(1f, 1f, 1f, 0f, 1f);

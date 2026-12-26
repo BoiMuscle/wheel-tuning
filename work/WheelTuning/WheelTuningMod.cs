@@ -7,7 +7,7 @@ using MelonLoader;
 using MelonLoader.Utils;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(WheelTuning.WheelTuningMod), "Wheel Tuning", "1.6.0", "Wheel Tuning contributors")]
+[assembly: MelonInfo(typeof(WheelTuning.WheelTuningMod), "Wheel Tuning", "1.6.1", "Wheel Tuning contributors")]
 [assembly: MelonGame("Funselektor", "over the hill")]
 
 namespace WheelTuning;
@@ -97,7 +97,16 @@ public sealed class WheelTuningMod : MelonMod
 
     // End-of-frame normally removed the preview already. Also cover a
     // skipped render (window minimized, focus lost or scene unloading).
-    public override void OnFixedUpdate() => preview.RestoreFrame();
+    public override void OnFixedUpdate()
+    {
+        try
+        {
+            preview.RestoreFrame();
+            foreach (var slot in cars.Values)
+                slot.Geometry?.Advance(Time.fixedDeltaTime);
+        }
+        catch (Exception ex) { Report(ex); }
+    }
 
     public override void OnLateUpdate()
     {
@@ -192,7 +201,8 @@ public sealed class WheelTuningMod : MelonMod
                 else
                 {
                     slot.Geometry ??= new WheelGeometry(slot.Root);
-                    slot.Geometry.Apply(target.Diameter, target.Width, target.Wheelbase, target.Lift, target.Track);
+                    slot.Geometry.Apply(target.Diameter, target.Width, target.Wheelbase, target.Lift, target.Track,
+                        slot.Player.HasStateAuthority || slot.Player.HasInputAuthority);
                 }
             }
             catch (Exception ex) { Report(ex); }

@@ -133,6 +133,9 @@ internal sealed class WheelPreview
     internal bool Show(GameObject root, WheelGeometry installed, PreviewFit fit)
     {
         RestoreFrame();
+        // The chosen preset is saved immediately. During a gradual increase,
+        // compare a reopened draft to the wheels as currently simulated.
+        if (installed != null) fit = fit with { Installed = installed.CurrentFit(fit.Installed) };
         if (!root || !fit.Visible) { Cancel(); return false; }
         if ((!car || car != root || geometry != installed ||
              wheels.Exists(w => !w.Mesh.Node) || body.Exists(p => !p.Node)) &&
