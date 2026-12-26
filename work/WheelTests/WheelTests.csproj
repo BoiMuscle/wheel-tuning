@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net6.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\WheelTuning\WheelWire.cs" Link="WheelWire.cs" />
+    <Compile Include="..\WheelTuning\WheelSettings.cs" Link="WheelSettings.cs" />
+    <Compile Include="..\WheelTuning\WheelBilling.cs" Link="WheelBilling.cs" />
+    <Compile Include="..\WheelTuning\PreviewFit.cs" Link="PreviewFit.cs" />
+    <Compile Include="..\WheelTuning\WheelTraction.cs" Link="WheelTraction.cs" />
+  </ItemGroup>
+</Project>

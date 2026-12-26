@@ -1,0 +1,514 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using HarmonyLib;
+using Il2Cpp;
+using Il2CppVehiclePhysics;
+using MelonLoader;
+using UnityEngine;
+
+namespace WheelTuning;
+
+// One instance per live car. All distances below are relative to the vehicle,
+// never world Z, and the starting tyres include any sizes fitted by Tire Shop.
+internal sealed class WheelGeometry
+{
+    private readonly GameObject car;
+    private readonly List<Corner> corners = new();
+    private VehicleBase vehicle;
+    private VPVehicleController controller;
+    private float wheelbase, cachedBase, axleTolerance;
+    private float lastSpacing = 1f, lastTrack = 1f, lastLift, lastDiameter = 1f, lastWidth = 1f;
+    private bool initialized, hasPhysics, fitting;
+    private string lastLog;
+    public string Status { get; private set; } = "Waiting for wheels";
+
+    public WheelGeometry(GameObject root) { car = root; }
+
+    private static bool Near(float a, float b) => MathF.Abs(a - b) < 0.00001f;
+    private static bool Same(Vector3 a, Vector3 b) =>
+        Near(a.x, b.x) && Near(a.y, b.y) && Near(a.z, b.z);
+
+    // Tire Shop periodically compares the live wheel radii, moments of inertia
+    // and bump-stop scales against its last fit. If it sees tuned values it
+    // treats them as a new stock vehicle and adds its size step a second time.
+    // Expose the fitted dimensions only for its check/refit, on that car only.
+    private static HarmonyLib.Harmony shopPatches;
+    private static readonly Dictionary<int, WeakReference<WheelGeometry>> activeCars = new();
+
+    public static void Initialize()
+    {
+        if (shopPatches != null) return;
+        try
+        {
+            var assembly = Array.Find(AppDomain.CurrentDomain.GetAssemblies(),
+                                      a => a.GetName().Name == "TireShop");
+            if (assembly == null) return;
+            var sizing = assembly.GetType("TireShop.Sizes+Sizing", true);
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            if (sizing.GetField("_car", flags)?.FieldType != typeof(VehicleBase))
+                throw new MissingFieldException(sizing.FullName, "_car");
+            shopPatches = new HarmonyLib.Harmony("WheelTuning.TireShop.FittedDimensions");
+            var finish = new HarmonyMethod(typeof(WheelGeometry), nameof(AfterShop));
+            foreach (string method in new[] { "Watch", "Fit", "Take", "Drop" })
+            {
+                var original = sizing.GetMethod(method, flags) ?? throw new MissingMethodException(sizing.FullName, method);
+                var begin = new HarmonyMethod(typeof(WheelGeometry), method == "Take" ? nameof(BeforeTake) : nameof(BeforeShop));
+                shopPatches.Patch(original, prefix: begin, finalizer: finish);
+            }
+            MelonLogger.Msg("[WheelGeometry] Tire Shop fitted wheel compatibility enabled.");
+        }
+        catch (Exception e)
+        {
+            Shutdown();
+            MelonLogger.Warning($"[WheelGeometry] Tire Shop compatibility unavailable. Fitted dimensions locked until respawn. {e.Message}");
+        }
+    }
+
+    public static void Shutdown()
+    {
+        activeCars.Clear();
+        try { shopPatches?.UnpatchSelf(); }
+        catch (Exception e) { MelonLogger.Warning($"[WheelGeometry] Tire Shop hook cleanup: {e.Message}"); }
+        shopPatches = null;
+    }
+
+    // Take receives the incoming vehicle before the sizing object stores it.
+    private static void BeforeTake(VehicleBase __0, out WheelGeometry __state) => BeforeShop(__0, out __state);
+
+    private static void BeforeShop(VehicleBase ____car, out WheelGeometry __state)
+    {
+        __state = null;
+        if (!____car || !activeCars.TryGetValue(____car.GetInstanceID(), out var weak) ||
+            !weak.TryGetTarget(out var g) || !g.initialized || g.fitting || !g.car ||
+            !g.vehicle || !g.vehicle.initialized) return;
+        g.fitting = true;
+        try
+        {
+            g.Resize(1f, 1f);
+            __state = g;
+        }
+        catch (Exception e)
+        {
+            g.fitting = false;
+            MelonLogger.Warning($"[WheelGeometry] Could not prepare fitted dimensions: {e.Message}");
+        }
+    }
+
+    // Harmony finalizers run even when the other mod throws. Only the
+    // outermost operation has a state, so nested fits cannot multiply twice.
+    private static void AfterShop(WheelGeometry __state, Exception __exception)
+    {
+        var g = __state;
+        if (g == null) return;
+        try
+        {
+            if (g.initialized && g.car && g.vehicle && g.vehicle.initialized)
+                g.Resize(g.lastDiameter, g.lastWidth, refitted: __exception == null);
+        }
+        catch (Exception e)
+        {
+            MelonLogger.Warning($"[WheelGeometry] Could not reapply tuned dimensions: {e.Message}");
+        }
+        finally { g.fitting = false; }
+    }
+
+    // Never replace a mesh or touch shared assets. Scaling the rotating wheel
+    // node covers all LODs, the rim and chains, including rebuilt tyre meshes.
+    private sealed class ScaledNode
+    {
+        public readonly Transform Node;
+        private readonly int axis;
+        private Vector3 original;
+        internal ScaledNode(Transform node, int widthAxis)
+        {
+            Node = node;
+            axis = widthAxis;
+            original = node.localScale;
+        }
+
+        internal void Set(float diameter, float width, bool refitted)
+        {
+            if (!Node) return;
+            var live = Node.localScale;
+            if (refitted) original = live;
+            var applied = new Vector3(original.x * (axis == 0 ? width : diameter),
+                                      original.y * (axis == 1 ? width : diameter),
+                                      original.z * (axis == 2 ? width : diameter));
+            if (!Same(live, applied)) Node.localScale = applied;
+        }
+    }
+
+    private sealed class Corner
+    {
+        public int index;
+        public WheelColliderBehaviour collider;
+        public VPFunselektor3DRaycastWheelCollider ray;
+        public VPStandardWheelCollider standard;
+        public VPFunselektor3DWheelCollider solid;
+        public Transform wheel, pivot, trax;
+        public float offsetX, offsetZ, radius, width, inertia;
+        public Vector3 center, start, right, forward, down;
+        public readonly List<ScaledNode> scales = new();
+        public Steering.WheelData steering;
+        public Vector3 steerOrigin;
+
+        public void AddScale(Transform t, int axis)
+        {
+            if (!t) return;
+            foreach (var node in scales)
+                if (t == node.Node || t.IsChildOf(node.Node) || node.Node.IsChildOf(t)) return;
+            scales.Add(new ScaledNode(t, axis));
+        }
+
+        public float ReadWidth() => ray ? ray.tireWidth : standard ? standard.tireWidth :
+                                    solid ? solid.tireWidth : 0f;
+        public float ReadInertia() => ray ? ray.inertia : standard ? standard.inertia :
+                                      solid ? solid.inertia : collider.wheelInertia;
+
+        public void SetPhysics(VehicleBase owner, float diameter, float lateral, bool refitted)
+        {
+            float live = owner.GetWheelRadius(index);
+            // Only the result of a shop operation on unscaled wheels is a new
+            // fit. Never infer a base radius from an already tuned live wheel.
+            if (refitted && live > 0.05f && live < 3f)
+            {
+                radius = live;
+                inertia = ReadInertia();
+                width = ReadWidth();
+            }
+            float r = radius * diameter, w = width * lateral, moment = inertia * diameter * diameter;
+            if (!Near(live, r) || !Near(collider.tireRadius, r))
+                owner.SetWheelRadius(index, r);
+            // VPP keeps both an authoring component and a live contact model.
+            // Only update dimensions; refreshing the entire vehicle would
+            // reset custom grip, springs, dampers and other upgrades.
+            if (ray)
+            {
+                ray.radius = r;
+                ray.inertia = moment;
+                ray.tireWidth = w;
+                var model = ray.m_wheelCollider;
+                if (model != null)
+                {
+                    model.radius = r;
+                    model.inertia = moment;
+                    model.visualTireWidth = w;
+                }
+            }
+            else if (standard)
+            {
+                standard.radius = r;
+                standard.inertia = moment;
+                standard.tireWidth = w;
+                var model = standard.m_wheelCollider;
+                if (model != null)
+                {
+                    model.radius = r;
+                    model.inertia = moment;
+                    model.visualTireWidth = w;
+                }
+            }
+            else if (solid)
+            {
+                solid.radius = r;
+                solid.inertia = moment;
+                solid.tireWidth = w;
+                var model = solid.m_wheelCollider;
+                if (model != null)
+                {
+                    model.radius = r;
+                    model.inertia = moment;
+                    model.visualTireWidth = w;
+                }
+            }
+            var wheels = owner.wheels;
+            if (wheels != null && index < wheels.Length && wheels[index] != null)
+            {
+                var solver = wheels[index];
+                var ext = solver.ext;
+                if (!Near(ext.radius, r) || !Near(ext.inertia, moment))
+                {
+                    ext.radius = r;
+                    if (moment > 0f) ext.inertia = moment;
+                    solver.ext = ext;
+                }
+            }
+        }
+    }
+
+    private static int WidthAxis(Transform body, Transform t)
+    {
+        // Wheel local right usually spins about X. Imported models can use
+        // different axes. Steering at full lock is less than 45 degrees.
+        Vector3 side = t.InverseTransformDirection(body.right);
+        float x = MathF.Abs(side.x), y = MathF.Abs(side.y), z = MathF.Abs(side.z);
+        return x >= y && x >= z ? 0 : y >= z ? 1 : 2;
+    }
+
+    // Read the exact same anchors as a purchase without registering a stock
+    // car for fitted-wheel hooks, touching the solver or moving the mounts.
+    internal static bool ReadVisuals(GameObject root, WheelGeometry installed, WheelPreview target)
+    {
+        var source = installed ?? new WheelGeometry(root);
+        if (installed == null && !source.Capture(visualsOnly: true)) return false;
+        if (!source.initialized || source.fitting || source.car != root) return false;
+        foreach (var c in source.corners)
+        {
+            if (!c.wheel || !c.pivot) return false;
+            target.AddWheel(c.wheel, WidthAxis(root.transform, c.wheel), c.offsetX, c.offsetZ, c.radius);
+        }
+        return true;
+    }
+
+    private bool Capture(bool visualsOnly = false)
+    {
+        corners.Clear();
+        var body = car.transform;
+        vehicle = car.GetComponentInChildren<VehicleBase>(true);
+        controller = car.GetComponentInChildren<VPVehicleController>(true);
+        var states = vehicle ? vehicle.wheelState : null;
+        var updaters = car.GetComponentsInChildren<WheelTransformUpdater>(true);
+        hasPhysics = vehicle && vehicle.initialized && states != null && states.Length >= 4;
+        if (hasPhysics)
+        {
+            for (int i = 0; i < states.Length; ++i)
+            {
+                var wc = states[i]?.wheelCol;
+                if (!wc || !wc.transform.IsChildOf(body)) return false;
+                wc.GetVisualTransforms(out var rotating, out var hub, out var suspension);
+                if (!rotating || rotating == body || !rotating.IsChildOf(body)) return false;
+                var c = new Corner {
+                    index = i, collider = wc, wheel = rotating,
+                    ray = wc.TryCast<VPFunselektor3DRaycastWheelCollider>(),
+                    standard = wc.TryCast<VPStandardWheelCollider>(),
+                    solid = wc.TryCast<VPFunselektor3DWheelCollider>()
+                };
+                c.radius = vehicle.GetWheelRadius(i);
+                if (!(c.radius > 0.05f && c.radius < 3f)) return false;
+                c.width = c.ReadWidth();
+                c.inertia = c.ReadInertia();
+                corners.Add(c);
+            }
+        }
+        // A remote proxy can have the normal visual hierarchy before or
+        // without an active VPP solver. Never synthesize fake wheel physics.
+        foreach (var updater in updaters)
+        {
+            if (!updater) continue;
+            var target = updater.wheelTransform;
+            if (!target) target = updater.GetTargetWheel();
+            if (!target || target == body || !target.IsChildOf(body)) continue;
+            var c = corners.Find(k => k.wheel == target);
+            if (c == null && !hasPhysics)
+            {
+                c = new Corner { wheel = target, index = corners.Count };
+                corners.Add(c);
+            }
+            if (c == null) continue;
+            if (updater.traxColliderGameObject) c.trax = updater.traxColliderGameObject.transform;
+            var corner = updater.GetWheelCornerFromHierarchy(target);
+            if (corner != WheelTransformUpdater.WheelCorner.Unknown)
+                c.pivot = updater.FindWheelGroupRoot(target, corner);
+        }
+        if (corners.Count < 4) return false;
+        float minZ = float.MaxValue, maxZ = float.MinValue;
+        var ids = new HashSet<int>();
+        foreach (var c in corners)
+        {
+            if (!ids.Add(c.wheel.GetInstanceID())) return false;
+            // Select the single-corner group containing the physics anchor.
+            // Do not move animated hubs or move a shared axle twice.
+            var anchor = c.collider ? c.collider.transform : c.wheel;
+            c.center = body.InverseTransformPoint(anchor.position);
+            if (!float.IsFinite(c.center.x) || !float.IsFinite(c.center.z)) return false;
+            minZ = MathF.Min(minZ, c.center.z);
+            maxZ = MathF.Max(maxZ, c.center.z);
+            if (!c.pivot || c.pivot == body || !c.pivot.IsChildOf(body) ||
+                !anchor.IsChildOf(c.pivot) || ContainsAnotherWheel(c.pivot, c))
+            {
+                c.pivot = anchor;
+                for (var t = anchor.parent; t && t != body; t = t.parent)
+                {
+                    if (ContainsAnotherWheel(t, c)) break;
+                    c.pivot = t;
+                    if (c.wheel.IsChildOf(t)) break;
+                }
+            }
+            if (!c.pivot || c.pivot == body || !c.pivot.parent) return false;
+            c.start = c.pivot.localPosition;
+            c.right = c.pivot.parent.InverseTransformVector(body.TransformVector(new Vector3(1f, 0f, 0f)));
+            c.forward = c.pivot.parent.InverseTransformVector(body.TransformVector(Vector3.forward));
+            c.down = c.pivot.parent.InverseTransformVector(body.TransformVector(new Vector3(0f, -1f, 0f)));
+            c.AddScale(c.wheel, WidthAxis(body, c.wheel));
+            if (c.trax && c.trax.IsChildOf(body)) c.AddScale(c.trax, 0);
+            foreach (var child in c.pivot.GetComponentsInChildren<Transform>(true))
+            {
+                var name = child.name;
+                if (child == c.pivot || name == null) continue;
+                if (name.Contains("bump", StringComparison.OrdinalIgnoreCase) ||
+                    name.Contains("trax", StringComparison.OrdinalIgnoreCase) ||
+                    name.Contains("tracksphere", StringComparison.OrdinalIgnoreCase))
+                    c.AddScale(child, 0);
+            }
+        }
+        wheelbase = maxZ - minZ;
+        if (!(wheelbase > 0.4f && wheelbase < 12f)) return false;
+        axleTolerance = MathF.Min(.30f, wheelbase * .20f);
+        cachedBase = controller ? controller.m_wheelbase : 0f;
+        var steering = controller ? controller.m_steering?.m_wheels : null;
+        foreach (var c in corners)
+        {
+            // WheelState order and the chassis origin vary by car. Find each
+            // axle by its fitted Z, then scale about its own lateral midpoint.
+            float left = c.center.x, right = c.center.x;
+            foreach (var other in corners)
+            {
+                if (MathF.Abs(other.center.z - c.center.z) > axleTolerance) continue;
+                left = MathF.Min(left, other.center.x);
+                right = MathF.Max(right, other.center.x);
+            }
+            c.offsetX = c.center.x - (left + right) * .5f;
+            c.offsetZ = c.center.z - (minZ + maxZ) * .5f;
+            if (hasPhysics && steering != null)
+                for (int j = 0; j < steering.Count; ++j)
+                {
+                    var entry = steering[j];
+                    if (entry?.wheelState?.wheelCol != c.collider) continue;
+                    c.steering = entry;
+                    c.steerOrigin = entry.position;
+                    break;
+                }
+        }
+        lastSpacing = lastTrack = lastDiameter = lastWidth = 1f;
+        lastLift = 0f;
+        initialized = true;
+        if (visualsOnly) return true;
+        if (hasPhysics && shopPatches != null)
+            activeCars[vehicle.GetInstanceID()] = new WeakReference<WheelGeometry>(this);
+        var first = corners[0];
+        MelonLogger.Msg($"[WheelGeometry] {car.name}: {corners.Count} wheels, {updaters.Length} visual updaters, "
+            + $"pivot={first.pivot.name}, wheel={first.wheel.name}, collider={(first.collider ? first.collider.name : "proxy")}, "
+            + $"scale nodes={string.Join(",", first.scales.ConvertAll(s => s.Node.name))}, wheelbase={wheelbase:F3}m, "
+            + $"radius={first.radius:F4}m, width={first.width:F4}m, inertia={first.inertia:F4}");
+        return true;
+    }
+
+    private bool ContainsAnotherWheel(Transform parent, Corner current)
+    {
+        foreach (var other in corners)
+            if (other != current && (other.wheel.IsChildOf(parent) ||
+                (other.collider && other.collider.transform.IsChildOf(parent)))) return true;
+        return false;
+    }
+
+    public bool Apply(float diameterScale, float widthScale, float wheelbaseScale, float liftMeters, float trackScale)
+    {
+        if (!car || !float.IsFinite(diameterScale) || !float.IsFinite(widthScale) ||
+            !float.IsFinite(wheelbaseScale) || !float.IsFinite(liftMeters) ||
+            !float.IsFinite(trackScale) || fitting) return false;
+        if (initialized && (!hasPhysics && vehicle && vehicle.initialized ||
+            corners.Exists(c => !c.wheel || !c.pivot || (hasPhysics && !c.collider))))
+            Restore();
+        if (!initialized && !Capture())
+        {
+            Status = "Waiting for four wheel anchors";
+            if (lastLog != Status)
+            {
+                lastLog = Status;
+                MelonLogger.Msg($"[WheelGeometry] {car.name}: {Status} ({corners.Count} recognized, physics={hasPhysics})");
+            }
+            return false;
+        }
+        Adjust(Math.Clamp(diameterScale, 1f, 1.40f), Math.Clamp(widthScale, 1f, 1.60f),
+               Math.Clamp(wheelbaseScale, 1f, 1.15f), Math.Clamp(liftMeters, 0f, .30f),
+               Math.Clamp(trackScale, 1f, 2.00f));
+        return true;
+    }
+
+    private void Resize(float diameter, float width, bool refitted = false)
+    {
+        foreach (var c in corners)
+        {
+            if (hasPhysics && vehicle && vehicle.initialized && c.collider)
+                c.SetPhysics(vehicle, diameter, width, refitted);
+            foreach (var node in c.scales) node.Set(diameter, width, refitted);
+        }
+    }
+
+    private void Adjust(float diameter, float width, float spacing, float lift, float track)
+    {
+        Resize(diameter, width);
+        lastDiameter = diameter;
+        lastWidth = width;
+        // Offset the physical wheel mounts, not spring preload or animated
+        // hubs. The suspension still settles under load over its fitted travel.
+        if (!Near(spacing, 1f) || !Near(lastSpacing, 1f) || !Near(lift, 0f) || !Near(lastLift, 0f) ||
+            !Near(track, 1f) || !Near(lastTrack, 1f))
+        {
+            foreach (var c in corners)
+            {
+                if (!c.pivot) continue;
+                float dx = c.offsetX * (track - 1f);
+                float dz = c.offsetZ * (spacing - 1f);
+                Vector3 target = c.start + c.right * dx + c.forward * dz + c.down * lift;
+                if (!Same(c.pivot.localPosition, target)) c.pivot.localPosition = target;
+                if (c.steering != null) c.steering.position = c.steerOrigin + new Vector3(dx, -lift, dz);
+            }
+        }
+        if (hasPhysics && controller && (!Near(lastSpacing, spacing) || !Near(lastTrack, track)))
+        {
+            if (cachedBase > 0f && !Near(lastSpacing, spacing)) controller.m_wheelbase = cachedBase * spacing;
+            if (corners.Exists(c => c.steering != null)) controller.m_steering?.RecalculateRelativeSteerRatios();
+        }
+        lastSpacing = spacing;
+        lastTrack = track;
+        lastLift = lift;
+        var first = corners[0];
+        Status = hasPhysics && vehicle && vehicle.initialized
+            ? $"{vehicle.GetWheelRadius(first.index) * 2f / .0254f:F1}\" diameter  |  {first.ReadWidth() * 100f:F1} cm wide  |  {wheelbase * spacing:F2} m wheelbase"
+            : $"Visuals only  |  {wheelbase * spacing:F2} m wheelbase";
+        Status += $"  |  +{lift * 100f:F1} cm lift  |  {track * 100f:F0}% track";
+        if (Status != lastLog && first.wheel)
+        {
+            lastLog = Status;
+            float front = float.MinValue, rear = float.MaxValue;
+            float frontLeft = float.MaxValue, frontRight = float.MinValue;
+            float rearLeft = float.MaxValue, rearRight = float.MinValue;
+            var root = car.transform;
+            foreach (var c in corners)
+            {
+                if (!c.wheel) continue;
+                var point = c.collider ? c.collider.transform.position : c.wheel.position;
+                var at = root.InverseTransformPoint(point);
+                front = MathF.Max(front, at.z);
+                rear = MathF.Min(rear, at.z);
+                if (c.offsetZ >= wheelbase * .5f - axleTolerance)
+                {
+                    frontLeft = MathF.Min(frontLeft, at.x);
+                    frontRight = MathF.Max(frontRight, at.x);
+                }
+                if (c.offsetZ <= -wheelbase * .5f + axleTolerance)
+                {
+                    rearLeft = MathF.Min(rearLeft, at.x);
+                    rearRight = MathF.Max(rearRight, at.x);
+                }
+            }
+            var scale = first.wheel.localScale;
+            MelonLogger.Msg($"[WheelGeometry] {car.name}: {Status}; "
+                + $"measured axle spacing {front - rear:F3} m, front/rear track {frontRight - frontLeft:F3}/{rearRight - rearLeft:F3} m, "
+                + $"wheel scale ({scale.x:F3}, {scale.y:F3}, {scale.z:F3})");
+        }
+    }
+
+    public void Restore()
+    {
+        if (!initialized) return;
+        if (vehicle) activeCars.Remove(vehicle.GetInstanceID());
+        if (car) Adjust(1f, 1f, 1f, 0f, 1f);
+        initialized = false;
+        corners.Clear();
+        Status = "Original wheels";
+        lastLog = null;
+    }
+}
