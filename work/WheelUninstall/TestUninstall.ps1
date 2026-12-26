@@ -2,15 +2,15 @@
 .SYNOPSIS
 Tests the released setup and uninstaller in an isolated Windows fixture.
 .EXAMPLE
-.\TestUninstall.ps1 -Exe C:\package\Wheel-Tuning-1.4.0-Uninstall.exe -Setup C:\package\Wheel-Tuning-1.4.0-Setup.exe
+.\TestUninstall.ps1 -Exe C:\package\Wheel-Tuning-1.5.0-Uninstall.exe -Setup C:\package\Wheel-Tuning-1.5.0-Setup.exe
 .NOTES
 Uses .NET Framework x64, a disposable NTFS directory, and a dummy TireShop
 assembly. Neither program's UI nor the real game, Steam or any profile is used.
 #>
 [CmdletBinding()]
 param(
-    [string] $Exe = (Join-Path $PSScriptRoot '..\..\outputs\Wheel-Tuning-1.4.0-Uninstall.exe'),
-    [string] $Setup = (Join-Path $PSScriptRoot '..\..\outputs\Wheel-Tuning-1.4.0-Setup.exe'),
+    [string] $Exe = (Join-Path $PSScriptRoot '..\..\outputs\Wheel-Tuning-1.5.0-Uninstall.exe'),
+    [string] $Setup = (Join-Path $PSScriptRoot '..\..\outputs\Wheel-Tuning-1.5.0-Setup.exe'),
     [switch] $LongOnly,
     [switch] $LegacyHost
 )

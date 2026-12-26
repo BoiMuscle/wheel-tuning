@@ -1,4 +1,6 @@
-# Wheel Tuning 1.4.0 traction
+# Wheel Tuning traction
+
+Press **2** in the driving view to scale the fitted tires’ forward and lateral grip from 100% to 200%. The measurements below describe the 100% baseline. At higher settings the multiplier scales peak and sliding friction together. Ground conditions still determine how much grip reaches each wheel.
 
 ## Why the tires felt slippery
 
@@ -8,7 +10,7 @@ The 21 vehicle definitions use three standard tire profiles. The Burro uses the 
 
 Each wheel on the local player's authorized vehicle gets its own copy of the fitted tire curve. The response builds earlier on firm surfaces and more gradually on gravel, sand, mud and snow. On dirt the Burro's nominal peak moves to 19.24% slip and 10.36°. A sliding tire retains a little more force, while the peak coefficients stay the same. This applies at stock sizes too.
 
-Ice, water and quicksand deliberately keep the original curves. Weather, tire upgrades, Tire Shop compounds and chains still affect grip through the game. The mod leaves load sensitivity, combined braking and steering forces, rolling resistance and the shared tire assets alone.
+At 100%, ice, water and quicksand keep the original curves. Weather, tire upgrades, Tire Shop compounds and chains still affect grip through the game. The mod keeps the fitted load-sensitivity and combined-slip settings, rolling resistance and shared tire assets intact.
 
 ## Measurements in the game
 

@@ -125,6 +125,11 @@ internal static class TractionTests
         bool Equal(TireFrictionStandard.Settings a, TireFrictionStandard.Settings b, bool allowChanges) =>
             fields.All(f => (allowChanges && (f.Name.EndsWith("PeakSlip") || f.Name.EndsWith("LimitFriction"))) ||
                             Equals(f.GetValue(a), f.GetValue(b)));
+        bool Scaled(TireFrictionBase actual, TireFrictionStandard baseline, int percent) =>
+            actual is TireFrictionStandard fitted && fields.All(f =>
+                f.Name.EndsWith("Friction", StringComparison.Ordinal)
+                    ? (float)f.GetValue(fitted.settings) == (float)f.GetValue(baseline.settings) * (percent / 100f)
+                    : Equals(f.GetValue(fitted.settings), f.GetValue(baseline.settings)));
 
         for (int size = 0; size < 3; size++)
         {
@@ -133,6 +138,15 @@ internal static class TractionTests
             foreach (MaterialLabel label in Enum.GetValues<MaterialLabel>())
             {
                 var profile = WheelTraction.CreateProfile(stock, (int)label);
+                if (label != MaterialLabel.None)
+                {
+                    foreach (int percent in new[] { 101, 157, 200 })
+                    {
+                        var boosted = WheelTraction.CreateScaledProfile(stock, (int)label, percent);
+                        Check(boosted != stock && boosted.settings != stock.settings && Scaled(boosted, profile, percent),
+                              $"{label} at {percent}% scales only the four friction coefficients");
+                    }
+                }
                 if (label is MaterialLabel.None or MaterialLabel.Water or MaterialLabel.QuickSand or MaterialLabel.Ice)
                 {
                     Check(profile == stock, "untouched " + label);
@@ -195,8 +209,73 @@ internal static class TractionTests
         Check(other.Models[1] == original, "deinitialization restores source");
         var unknown = Tire(1);
         Check(WheelTraction.CreateProfile(unknown, -1) == unknown, "unknown surface");
+        Check(WheelTraction.CreateScaledProfile(unknown, 0, 200) == unknown &&
+              WheelTraction.CreateScaledProfile(unknown, (int)(MaterialLabel.Rock | MaterialLabel.Ice), 200) == unknown,
+              "no contact and unrecognized terrain stay fitted at maximum traction");
         unknown.settings.lateralPeakSlip = float.NaN;
         Check(WheelTraction.CreateProfile(unknown, (int)MaterialLabel.Rock) == unknown, "invalid curve");
+        Check(WheelTraction.CreateScaledProfile(unknown, (int)MaterialLabel.Ice, 200) == unknown,
+              "invalid curve on a fitted surface");
+
+        var source = Tire(1);
+        var dirt = WheelTraction.CreateProfile(source, (int)MaterialLabel.Dirt);
+        Check(MathF.Abs(dirt.settings.longitudinalPeakSlip - .1924f) < 1e-6f &&
+              MathF.Abs(dirt.settings.lateralPeakSlip - 10.36f) < 1e-5f &&
+              MathF.Abs(dirt.settings.longitudinalLimitFriction - .883f) < 1e-6f &&
+              MathF.Abs(dirt.settings.lateralLimitFriction - 1.086f) < 1e-6f,
+              "medium crawler retains the 1.4.0 dirt curve at 100%");
+        var mixed = new VehicleBase(source, MaterialLabel.Dirt, MaterialLabel.Ice, MaterialLabel.Water, MaterialLabel.QuickSand);
+        tuning.Update(mixed, 200);
+        var boostedModels = mixed.Models.ToArray();
+        Check(mixed.Writes == 4 && boostedModels.Distinct().Count() == 4 &&
+              Scaled(mixed.Models[0], dirt, 200) && mixed.Models.Skip(1).All(m => Scaled(m, source, 200)),
+              "mixed contacts preserve terrain calibration and independent wheel models");
+        for (int i = 0; i < 32; ++i) tuning.Update(mixed, 200);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; ++i) tuning.Update(mixed, 200);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Check(allocated == 0 && mixed.Writes == 4 && mixed.Models.SequenceEqual(boostedModels),
+              "steady updates allocate no managed fixture objects and make no solver writes");
+        tuning.Update(mixed, int.MaxValue);
+        Check(mixed.Writes == 4, "upper bound shares the 200% cache");
+        mixed.wheelState[0].groundMaterial.Config.Label = MaterialLabel.Snow;
+        mixed.wheelState[1].grounded = false;
+        mixed.wheelState[2].enabled = false;
+        mixed.wheelState[3].groundMaterial.Config = null;
+        tuning.Update(mixed, 200);
+        Check(Scaled(mixed.Models[0], WheelTraction.CreateProfile(source, (int)MaterialLabel.Snow), 200) &&
+              mixed.Models.Skip(1).All(m => m == source), "terrain transition and contact loss at 200%");
+        mixed.wheelState[0].groundMaterial.Config.Label = MaterialLabel.Dirt;
+        mixed.wheelState[1].grounded = true;
+        mixed.wheelState[2].enabled = true;
+        mixed.wheelState[3].groundMaterial.Config = new GroundMaterialConfig { Label = MaterialLabel.QuickSand };
+        tuning.Update(mixed, 200);
+        Check(mixed.Models.SequenceEqual(boostedModels), "regaining contact reuses the correct 200% profiles");
+        tuning.Update(mixed, 125);
+        Check(Scaled(mixed.Models[0], dirt, 125) && mixed.Models.Skip(1).All(m => Scaled(m, source, 125)),
+              "changing a purchased multiplier never scales the previous result");
+        tuning.Update(mixed, int.MinValue);
+        Check(Scaled(mixed.Models[0], dirt, 100) && mixed.Models.Skip(1).All(m => m == source),
+              "reset to 100% restores the original surface policy");
+        tuning.Update(mixed, 160);
+        source.settings = Tire(2).settings;
+        tuning.Update(mixed, 160);
+        Check(Scaled(mixed.Models[0], WheelTraction.CreateProfile(source, (int)MaterialLabel.Dirt), 160) &&
+              mixed.Models.Skip(1).All(m => Scaled(m, source, 160)), "replaced settings invalidate the cache");
+        mixed.Models[0] = refit;
+        mixed.Models[1] = external;
+        tuning.Update(mixed, 150);
+        Check(Scaled(mixed.Models[0], WheelTraction.CreateProfile(refit, (int)MaterialLabel.Dirt), 150) &&
+              mixed.Models[1] == external, "adopt a replacement tire without changing unsupported models");
+        mixed.initialized = false;
+        tuning.Update(null, 200);
+        Check(mixed.Models[0] == refit && mixed.Models[1] == external && mixed.Models[2] == source &&
+              mixed.Models[3] == source, "loss of authority restores retained models during suspension");
+        mixed.initialized = true;
+        tuning.Update(mixed, 200);
+        Check(Scaled(mixed.Models[2], source, 200), "reacquiring authority starts from fitted coefficients");
+        tuning.Restore();
+        Check(mixed.Models[2] == source && mixed.Models[3] == source, "deinitialization after boosted driving");
         Console.WriteLine("PASS - {0} traction checks on all three tire definitions and 18 terrain labels", checks);
         return checks;
     }

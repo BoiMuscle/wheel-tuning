@@ -77,6 +77,11 @@ internal static class Program
         _ => Stock
     };
 
+    // The console-only path sends the two Photon properties on adjacent
+    // lines. Preserve single-line H4/C4 for existing Unity mesh observers.
+    private static readonly int[] HostGrip = { 100, 128, 200, 143, 100 };
+    private static readonly int[] GuestGrip = { 160, 200, 100, 177, 100 };
+
     private static async Task Serve(string pipe, string? echo, bool matrix = false)
     {
         using var server = new NamedPipeServerStream(pipe, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
@@ -89,7 +94,9 @@ internal static class Program
         var host = new WheelWire(Host, Host.Owner, Host.Actor, 123);
         var late = new WheelWire(Late, Host.Owner, Host.Actor, 789);
         var roster = new List<(WheelSeat Seat, string Value)>();
+        var offers = new Dictionary<WheelSeat, string>();
         string snapshot = host.Publish(Stock, roster);
+        string grip = host.PublishTraction(HostGrip[0], offers);
         for (int step = 0; step < 5; ++step)
         {
             WheelSettings setup = step is 2 or 3 ? Max : Stock;
@@ -98,9 +105,19 @@ internal static class Program
                 string offer = late.Subscribe(Other, snapshot);
                 Require(offer != null && !late.CanApplyLocal, "Late guest must wait for approval");
                 roster.Add((Late, offer!));
+                if (matrix)
+                {
+                    offers[Late] = late.SubscribeTraction(166, grip);
+                    Require(!late.CanAdjustTraction, "Late traction offer bypassed approval");
+                }
             }
-            if (step == 4) roster.RemoveAt(1);
+            if (step == 4)
+            {
+                roster.RemoveAt(1);
+                offers.Remove(Late);
+            }
             snapshot = host.Publish(setup, roster);
+            if (matrix) grip = host.PublishTraction(HostGrip[step], offers);
             if (step == 3)
             {
                 late.Subscribe(Other, snapshot);
@@ -108,18 +125,60 @@ internal static class Program
                         observer == (matrix ? ConsoleSetup(step - 1) : Stock) &&
                         late.TryGet(Host.Owner, Host.Car, out var serverTune) && serverTune == Max,
                     "Late guest did not receive active settings");
+                if (matrix)
+                {
+                    late.SubscribeTraction(166, grip);
+                    Require(late.CanAdjustTraction &&
+                        late.TryGetTraction(Guest.Owner, Guest.Car, out var seen) && seen == GuestGrip[step - 1] &&
+                        late.TryGetTraction(Host.Owner, Host.Car, out seen) && seen == HostGrip[step],
+                        "Late client did not receive independent percentages");
+                }
             }
             await output.WriteLineAsync(snapshot).WaitAsync(Timeout);
+            if (matrix) await output.WriteLineAsync(grip).WaitAsync(Timeout);
             string? reply = await input.ReadLineAsync().WaitAsync(Timeout);
             Require(reply != null && reply.StartsWith("C4") && reply.Length == 58, $"Bad reply at step {step}");
             if (step == 0) roster.Add((Guest, reply!));
             else roster[0] = (Guest, reply!);
             host.Publish(setup, roster);
+            if (matrix)
+            {
+                var live = await input.ReadLineAsync().WaitAsync(Timeout);
+                Require(live is { Length: 44 }, "Missing G1 companion");
+                offers[Guest] = live!;
+                host.PublishTraction(HostGrip[step], offers);
+                Require(host.TryGetTraction(Guest.Owner, Guest.Car, out var amount) && amount == GuestGrip[step] &&
+                    host.TryGetTraction(Late.Owner, Late.Car, out _) == (step == 3) &&
+                    !host.TryGetTraction(Guest.Owner, Late.Car, out _), "Wrong traction owner or percentage");
+                Console.WriteLine($"GRIP {step} OK host={HostGrip[step]}% guest={amount}%");
+            }
             Require(host.TryGet(Guest.Owner, Guest.Car, out var remote) &&
                     remote == (matrix ? ConsoleSetup(step) : Stock),
                 $"Observer identity or tune mismatch at step {step}");
             Require(host.PeerCount == (step == 3 ? 2 : 1), "Unexpected roster");
             Console.WriteLine($"STEP {step} OK host={setup.Track:F2} guest={remote.Track:F2} peers={host.PeerCount}");
+        }
+        if (matrix)
+        {
+            // Exercise migration with a different authority and generations
+            // inside the same two processes. The original host now subscribes.
+            var follower = new WheelWire(Host, Guest.Owner, Guest.Actor, 901);
+            Require(follower.Subscribe(Stock, snapshot) == null && follower.SubscribeTraction(134, grip) == null,
+                "Old authority survived migration");
+            var next = await input.ReadLineAsync().WaitAsync(Timeout);
+            var nextGrip = await input.ReadLineAsync().WaitAsync(Timeout);
+            var offer = follower.Subscribe(Stock, next);
+            var adjust = follower.SubscribeTraction(134, nextGrip);
+            Require(offer != null && adjust != null && !follower.CanApplyLocal && !follower.CanAdjustTraction,
+                "New authority did not require fresh acknowledgement");
+            await output.WriteLineAsync(offer).WaitAsync(Timeout);
+            await output.WriteLineAsync(adjust).WaitAsync(Timeout);
+            follower.Subscribe(Stock, await input.ReadLineAsync().WaitAsync(Timeout));
+            follower.SubscribeTraction(134, await input.ReadLineAsync().WaitAsync(Timeout));
+            Require(follower.CanAdjustTraction &&
+                follower.TryGetTraction(Guest.Owner, Guest.Car, out var percent) && percent == 186,
+                "New host grip missing after transfer");
+            Console.WriteLine("HANDOFF OK new host=186% former host=134%");
         }
         if (echo != null) await Replay(echo, input, output);
         await output.WriteLineAsync("DONE").WaitAsync(Timeout);
@@ -137,6 +196,12 @@ internal static class Program
         {
             string? snapshot = await input.ReadLineAsync().WaitAsync(Timeout);
             var offer = guest.Subscribe(ConsoleSetup(step), snapshot);
+            var adjustment = guest.SubscribeTraction(GuestGrip[step], await input.ReadLineAsync().WaitAsync(Timeout));
+            Require(adjustment != null && guest.CanAdjustTraction == (step > 0), "Grip approval gate mismatch");
+            Require(guest.TryGetTraction(Host.Owner, Host.Car, out var amount) == (step > 0)
+                && amount == HostGrip[step], "Host grip differs");
+            Require(guest.TryGetTraction(Late.Owner, Late.Car, out amount) == (step == 3)
+                && amount == (step == 3 ? 166 : 100), "Late guest grip differs");
             Require(offer != null && guest.HasHost, "Guest rejected host snapshot");
             Require(guest.CanApplyLocal == (step > 0), "Approval gate mismatch");
             Require(guest.TryGet(Host.Owner, Host.Car, out var received) == (step > 0), "Host visibility");
@@ -145,7 +210,19 @@ internal static class Program
             Require(other == (step == 3 ? Other : Stock), "Late-join setup differs");
             Require(!guest.TryGet(Host.Owner, 1234, out _), "Wrong car accepted");
             await output.WriteLineAsync(offer).WaitAsync(Timeout);
+            await output.WriteLineAsync(adjustment).WaitAsync(Timeout);
         }
+        var leader = new WheelWire(Guest, Guest.Owner, Guest.Actor, 902);
+        await output.WriteLineAsync(leader.Publish(Stock, new())).WaitAsync(Timeout);
+        await output.WriteLineAsync(leader.PublishTraction(186, new Dictionary<WheelSeat,string>())).WaitAsync(Timeout);
+        var candidate = await input.ReadLineAsync().WaitAsync(Timeout);
+        var grip = await input.ReadLineAsync().WaitAsync(Timeout);
+        string approvedSetup = leader.Publish(Stock, new() { (Host, candidate!) });
+        string approvedGrip = leader.PublishTraction(186, new Dictionary<WheelSeat,string> { [Host] = grip! });
+        Require(leader.TryGetTraction(Host.Owner, Host.Car, out var migrated) && migrated == 134,
+            "Former host did not receive a new seat");
+        await output.WriteLineAsync(approvedSetup).WaitAsync(Timeout);
+        await output.WriteLineAsync(approvedGrip).WaitAsync(Timeout);
         string? extra = await input.ReadLineAsync().WaitAsync(Timeout);
         if (extra != "DONE")
         {

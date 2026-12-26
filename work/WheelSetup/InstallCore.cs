@@ -54,7 +54,7 @@ namespace WheelSetup
             using (var stream = Resource("WheelTuning.dll"))
             {
                 var wheel = new Payload(Mod, Bytes(stream));
-                if (wheel.Hash != "5161A562E68942365853B4167E613A9AFC32F27E7E951C3A912C8582683C9727")
+                if (wheel.Hash != "7DA8AE4F94EB74994D02ADD1688BCC816F1CD74C195A808ED356FD93F01F26CA")
                     throw new InvalidDataException("The Wheel Tuning integrity check failed. Obtain a fresh installer.");
                 return wheel;
             }

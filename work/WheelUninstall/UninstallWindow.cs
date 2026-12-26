@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Wheel Tuning Uninstaller")]
 [assembly: AssemblyDescription("Remove Wheel Tuning from over the hill on Windows")]
 [assembly: AssemblyProduct("Wheel Tuning")]
-[assembly: AssemblyVersion("1.4.0.0")]
-[assembly: AssemblyFileVersion("1.4.0.0")]
+[assembly: AssemblyVersion("1.5.0.0")]
+[assembly: AssemblyFileVersion("1.5.0.0")]
 
 namespace WheelSetup
 {
@@ -71,7 +71,7 @@ namespace WheelSetup
             browse.Click += Browse;
 
             PutText(new Label(), "Remove the mod and its installer backups.", 11, true, 28, 191, 534, 27);
-            CheckAt(eraseData, "Delete saved Wheel Tuning setups for every profile", 224);
+            CheckAt(eraseData, "Delete all saved wheel setups and the tire traction setting", 224);
             eraseData.Checked = true;
             CheckAt(eraseLoader, "Also remove MelonLoader 0.7.3 and its game-local runtime", 256);
             PutText(note, "", 9, false, 52, 291, 509, 51);

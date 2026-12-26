@@ -157,6 +157,117 @@ internal static class WireTests
         Check(replacement.PeerCount == 0, "prior session ignored");
         var migrated = new WheelWire(seatB,5,9,898);
         Check(migrated.Subscribe(b, both) == null, "old host ignored on migration");
+
+        // Exercise the optional live channel independently of paid geometry.
+        // Include 100% on a completely stock car, which is still an opt-in.
+        roster.Clear();
+        var amounts = new Dictionary<WheelSeat, string>();
+        string solo = host.Publish(stock, roster);
+        string traction = host.PublishTraction(170, amounts);
+        Check(WheelWire.TractionProperty == "wheelTuning.traction.v1" && host.CanAdjustTraction
+            && traction.StartsWith("T1") && traction.Length == 44, "traction discovery");
+        string left = guest.Subscribe(stock, solo);
+        Check(guest.SubscribeTraction(100, null) == null && !guest.CanAdjustTraction, "legacy host");
+        string own = guest.SubscribeTraction(100, traction);
+        Check(own != null && own.StartsWith("G1") && !guest.CanAdjustTraction
+            && !guest.TryGetTraction(8,90,out _), "traction needs acknowledgement");
+        roster.Add((seatA, left));
+        string approved = host.Publish(stock, roster);
+        string legacy = host.PublishTraction(170, amounts);
+        Check(host.TryGet(5,95,out received) && received == stock && !host.TryGetTraction(5,95,out _),
+            "geometry-only legacy guest not tuned");
+        Check(guest.Subscribe(stock, approved) == left && guest.CanApplyLocal
+            && guest.SubscribeTraction(150, null) == null && !guest.CanAdjustTraction,
+            "approved v4 client with legacy host stays at 100%");
+        Check(guest.SubscribeTraction(100, legacy) == own && !guest.CanAdjustTraction,
+            "traction offer without matching traction acknowledgement");
+        amounts[seatA] = own;
+        string signed = host.PublishTraction(170, amounts);
+        Check(host.TryGetTraction(5,95,out int amount) && amount == 100
+            && !host.TryGetTraction(5,96,out _) && !host.TryGetTraction(8,90,out _),
+            "explicit 100% differs from an unauthorized car");
+        Check(guest.SubscribeTraction(100, signed) == own && guest.CanAdjustTraction
+            && guest.TryGetTraction(8,90,out amount) && amount == 170
+            && !guest.TryGetTraction(5,95,out _), "authorized host percentage without self overwrite");
+        for (int percent = 100; percent <= 200; ++percent)
+        {
+            amounts[seatA] = guest.SubscribeTraction(percent, signed);
+            Check(host.Publish(stock, roster) == approved && !host.TryGetTraction(5,95,out _),
+                "changing grip does not change geometry and requires fresh permission");
+            signed = host.PublishTraction(300 - percent, amounts);
+            Check(host.TryGetTraction(5,95,out amount) && amount == percent,
+                "exact guest traction step " + percent);
+            Check(guest.Subscribe(stock, approved) == left && !guest.CanAdjustTraction
+                && guest.SubscribeTraction(percent, signed) == amounts[seatA] && guest.CanAdjustTraction
+                && guest.TryGetTraction(8,90,out amount) && amount == 300 - percent,
+                "independent host traction step " + percent);
+        }
+        foreach (int bad in new[] { int.MinValue, 99, 201, int.MaxValue })
+        {
+            bool rejected = false;
+            try { host.PublishTraction(bad, amounts); } catch (ArgumentOutOfRangeException) { rejected = true; }
+            Check(rejected, "invalid local host traction");
+            rejected = false;
+            try { guest.SubscribeTraction(bad, signed); } catch (ArgumentOutOfRangeException) { rejected = true; }
+            Check(rejected, "invalid local guest traction");
+        }
+        string Alter(string value, int index) => value[..index] + "00000000" + value[(index + 8)..];
+        foreach (string bad in new[] { null, own[..^1], own + own, own[..^2] + "63", own[..^2] + "C9",
+            own[..^2] + "FF", own[..^2] + "ZZ", own[..^1] + "\0", "G2" + own[2..], traction,
+            Alter(own,2), Alter(own,10), Alter(own,18), Alter(own,26), Alter(own,34),
+            own[..34] + "0000007B" + own[42..] })
+        {
+            amounts[seatA] = bad;
+            Check(host.PublishTraction(170, amounts) == traction && !host.TryGetTraction(5,95,out _)
+                && host.TryGet(5,95,out _), "invalid traction cannot displace valid geometry");
+        }
+        foreach (string bad in new[] { null, signed + signed[^34..], signed[..^1], signed + "x",
+            signed[..^2] + "63", signed[..^2] + "C9", signed[..^1] + "\0", "T2" + signed[2..],
+            Alter(signed,2), Alter(signed,10), Alter(signed,18), Alter(signed,26), Alter(signed,34),
+            Alter(signed,44), Alter(signed,52), Alter(signed,60), Alter(signed,68), new string('T',5000),
+            signed[..10] + signed[44..] + signed[10..44] })
+        {
+            Check(guest.SubscribeTraction(100,bad) == null && !guest.CanAdjustTraction
+                && !guest.TryGetTraction(8,90,out _) && guest.CanApplyLocal, "bad traction acknowledgement revoked");
+            Check(guest.SubscribeTraction(100,signed) == own && guest.CanAdjustTraction, "fresh approval restored");
+        }
+        roster.Add((seatB,other.Subscribe(b,approved)));
+        amounts[seatB] = other.SubscribeTraction(150,signed);
+        amounts[seatA] = amounts[seatB];
+        string two = host.Publish(stock, roster);
+        string one = host.PublishTraction(120,amounts);
+        Check(!host.TryGetTraction(5,95,out _) && host.TryGetTraction(3,96,out amount) && amount == 150,
+            "valid offer copied from another actor cannot set guest traction");
+        guest.Subscribe(stock,two);
+        amounts[seatA] = guest.SubscribeTraction(190,one);
+        string three = host.PublishTraction(120,amounts);
+        other.Subscribe(b,two);
+        other.SubscribeTraction(150,three);
+        Check(other.CanAdjustTraction && other.TryGetTraction(5,95,out amount) && amount == 190
+            && other.TryGetTraction(8,90,out amount) && amount == 120, "late join sees independent percentages");
+        roster.RemoveAt(0);
+        guest.Subscribe(stock,host.Publish(stock,roster));
+        guest.SubscribeTraction(190,host.PublishTraction(120,amounts));
+        Check(!host.TryGetTraction(5,95,out _) && !guest.CanAdjustTraction
+            && host.TryGetTraction(3,96,out amount) && amount == 150, "departure revokes only that guest");
+        roster.Add((seatA, fresh.Subscribe(stock,two)));
+        Check(fresh.SubscribeTraction(160,three) == null && !fresh.CanAdjustTraction,
+            "new nonce rejects cached traction acknowledgement");
+        string returned = host.Publish(stock,roster);
+        string awaiting = host.PublishTraction(120,amounts);
+        Check(!host.TryGetTraction(5,95,out _), "stale nonce cannot tune returned player");
+        fresh.Subscribe(stock,returned);
+        amounts[seatA] = fresh.SubscribeTraction(160,awaiting);
+        fresh.SubscribeTraction(160,host.PublishTraction(120,amounts));
+        Check(fresh.CanAdjustTraction && host.TryGetTraction(5,95,out amount) && amount == 160,
+            "new nonce after rejoin");
+        string renewed = replacement.Publish(stock,roster);
+        fresh.Subscribe(stock,renewed);
+        Check(replacement.PublishTraction(100,amounts).Length == 44 && !replacement.TryGetTraction(5,95,out _)
+            && fresh.SubscribeTraction(160,three) == null && !fresh.CanAdjustTraction,
+            "new host session rejects prior offers and acknowledgements");
+        Check(migrated.SubscribeTraction(100,three) == null && !migrated.CanAdjustTraction,
+            "old host cannot authorize traction after migration");
         return checks;
     }
 }

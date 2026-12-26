@@ -62,7 +62,7 @@ internal sealed class WheelPresets
         string owner = Path.GetFileName(path);
         if (!File.Exists(ownerPath))
         {
-            try { AtomicWrite(ownerPath, Encoding.UTF8.GetBytes(owner), false); }
+            try { WheelFiles.AtomicWrite(ownerPath, Encoding.UTF8.GetBytes(owner), false); }
             catch (IOException) when (File.Exists(ownerPath)) { }
         }
         return File.ReadAllText(ownerPath) == owner;
@@ -118,10 +118,13 @@ internal sealed class WheelPresets
     }
 
     private void Store(Dictionary<string, WheelSettings> next) =>
-        AtomicWrite(path, JsonSerializer.SerializeToUtf8Bytes(next,
+        WheelFiles.AtomicWrite(path, JsonSerializer.SerializeToUtf8Bytes(next,
             new JsonSerializerOptions { WriteIndented = true }), true);
+}
 
-    private static void AtomicWrite(string path, byte[] data, bool overwrite)
+internal static class WheelFiles
+{
+    internal static void AtomicWrite(string path, byte[] data, bool overwrite)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var tmp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";

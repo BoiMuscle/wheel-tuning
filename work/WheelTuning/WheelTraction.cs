@@ -5,13 +5,13 @@ using MelonLoader;
 
 namespace WheelTuning;
 
-// One instance follows the authorized local vehicle, independently of the
+// One instance follows each vehicle whose physics this peer tunes, independently of the
 // mechanic and its visual preview. Ground grip (including wetness, tire tiers,
 // Tire Shop compounds and chains) stays under the game's control.
 internal sealed class WheelTraction
 {
-    private enum Surface { Stock, Firm, Packed, Loose, Soft }
-    private static Surface Classify(int label) => (MaterialLabel)label switch
+    private enum Surface { Stock, Firm, Packed, Loose, Soft, Fitted }
+    private static Surface Classify(int label, int percent) => (MaterialLabel)label switch
     {
         MaterialLabel.Rock or MaterialLabel.Bricks or MaterialLabel.WoodPlank => Surface.Firm,
         MaterialLabel.Dirt or MaterialLabel.Grass or MaterialLabel.WoodTrunk => Surface.Packed,
@@ -19,18 +19,23 @@ internal sealed class WheelTraction
             MaterialLabel.ShallowSnow => Surface.Loose,
         MaterialLabel.Mud or MaterialLabel.DeepMud or MaterialLabel.DeepSand or
             MaterialLabel.Snow or MaterialLabel.DeepSnow => Surface.Soft,
-        // Preserve loss of traction in water, quicksand and on ice. Future
-        // terrain labels and unrecognized combinations also stay untouched.
+        // Retain the game's unmodified slip curves on these three surfaces.
+        // The driver's multiplier can still scale the fitted tire coefficients.
+        MaterialLabel.Water or MaterialLabel.QuickSand or MaterialLabel.Ice
+            when percent > 100 => Surface.Fitted,
+        // No contact, unknown surfaces and unrecognized combinations.
         _ => Surface.Stock
     };
 
-    // Keep each fitted tire's peak coefficient. Bring the response in earlier
-    // on firm ground, and let tread develop more slip in deformable terrain.
-    // A spinning tire still loses grip, but recovers part of the stock drop.
-    // Coefficients are game tuning choices, not measured rubber properties.
-    internal static TireFrictionStandard CreateProfile(TireFrictionStandard source, int label)
+    // Preserve the 1.4.0 profile and diagnostic entry point at 100 percent.
+    internal static TireFrictionStandard CreateProfile(TireFrictionStandard source, int label) =>
+        CreateScaledProfile(source, label, 100);
+
+    internal static TireFrictionStandard CreateScaledProfile(TireFrictionStandard source, int label, int percent)
     {
-        var group = Classify(label);
+        percent = Math.Clamp(percent, 100, 200);
+        var group = Classify(label, percent);
+        float factor = percent / 100f;
         var s = source?.settings;
         if (s == null || group == Surface.Stock ||
             !Valid(s.longitudinalPeakSlip, s.longitudinalLimitSlip, s.longitudinalPeakFriction, s.longitudinalLimitFriction) ||
@@ -40,23 +45,28 @@ internal sealed class WheelTraction
             Surface.Firm   => (.62f, .64f, .34f, .27f),
             Surface.Packed => (.74f, .74f, .38f, .30f),
             Surface.Loose  => (.85f, .83f, .42f, .33f),
-            _              => (.96f, .92f, .28f, .20f)
+            Surface.Soft   => (.96f, .92f, .28f, .20f),
+            _              => (1f, 1f, 0f, 0f)
         };
+        // Apply the multiplier once to the peak and sliding coefficients of
+        // each calibrated curve, keeping its slip points and drop-off ratio.
+        float longitudinalLimit = s.longitudinalLimitFriction +
+            recover * (s.longitudinalPeakFriction - s.longitudinalLimitFriction);
+        float lateralLimit = s.lateralLimitFriction +
+            side * (s.lateralPeakFriction - s.lateralLimitFriction);
         // Preserve the standard VPP model, its combined-slip envelope, load
         // sensitivity, low-speed adhesion, rolling resistance and curve shape.
         // The source settings can be shared by every wheel on several cars.
         var copy = new TireFrictionStandard.Settings {
             longitudinalPeakSlip = s.longitudinalPeakSlip * slip,
             longitudinalLimitSlip = s.longitudinalLimitSlip,
-            longitudinalPeakFriction = s.longitudinalPeakFriction,
-            longitudinalLimitFriction = s.longitudinalLimitFriction +
-                recover * (s.longitudinalPeakFriction - s.longitudinalLimitFriction),
+            longitudinalPeakFriction = s.longitudinalPeakFriction * factor,
+            longitudinalLimitFriction = longitudinalLimit * factor,
             longitudinalA = s.longitudinalA, longitudinalB = s.longitudinalB, longitudinalC = s.longitudinalC,
             lateralPeakSlip = s.lateralPeakSlip * angle,
             lateralLimitSlip = s.lateralLimitSlip,
-            lateralPeakFriction = s.lateralPeakFriction,
-            lateralLimitFriction = s.lateralLimitFriction +
-                side * (s.lateralPeakFriction - s.lateralLimitFriction),
+            lateralPeakFriction = s.lateralPeakFriction * factor,
+            lateralLimitFriction = lateralLimit * factor,
             lateralA = s.lateralA, lateralB = s.lateralB, lateralC = s.lateralC,
             combinationShapeFactor = s.combinationShapeFactor, nominalLoad = s.nominalLoad,
             longitudinalLoadSensMin = s.longitudinalLoadSensMin, longitudinalLoadSensMax = s.longitudinalLoadSensMax,
@@ -77,16 +87,17 @@ internal sealed class WheelTraction
     {
         internal TireFrictionStandard Original, Applied;
         internal IntPtr Settings;
+        internal int Percent;
         // Profiles carry transient per-contact slip data. Never share one
         // between wheels even when the factory tire definition is shared.
-        internal readonly TireFrictionStandard[] Profiles = new TireFrictionStandard[5];
+        internal readonly TireFrictionStandard[] Profiles = new TireFrictionStandard[(int)Surface.Fitted + 1];
     }
 
     private VehicleBase vehicle;
     private Corner[] corners;
     private bool warned;
 
-    internal void Update(VehicleBase owner)
+    internal void Update(VehicleBase owner, int percent = 100)
     {
         try
         {
@@ -95,7 +106,12 @@ internal sealed class WheelTraction
             // solver models. Keep the original references until it resumes.
             if (!owner || !owner.initialized) return;
             var states = owner.wheelState;
-            if (states == null || states.Length == 0 || owner.wheelCount != states.Length) return;
+            if (states == null || states.Length == 0 || owner.wheelCount != states.Length)
+            {
+                Restore();
+                return;
+            }
+            percent = Math.Clamp(percent, 100, 200);
             if (corners == null || corners.Length != states.Length)
             {
                 Restore();
@@ -107,7 +123,7 @@ internal sealed class WheelTraction
                 var state = states[i];
                 var ground = state != null && state.enabled && state.grounded ? state.groundMaterial?.Config : null;
                 int label = ground ? (int)ground.Label : 0;
-                var group = Classify(label);
+                var group = Classify(label, percent);
                 var corner = corners[i];
                 if (corner == null && group == Surface.Stock) continue;
                 var live = owner.GetWheelTireFriction(i);
@@ -124,15 +140,19 @@ internal sealed class WheelTraction
                     if (group == Surface.Stock) continue;
                     var original = live.TryCast<TireFrictionStandard>();
                     if (original?.settings == null) continue;
-                    corner = corners[i] = new Corner { Original = original, Settings = original.settings.Pointer };
+                    corner = corners[i] = new Corner { Original = original, Settings = original.settings.Pointer, Percent = percent };
                 }
-                if (corner.Original.settings?.Pointer != corner.Settings)
+                // Always rederive from the original fitted model. Keep just
+                // one percentage worth of profiles per wheel across surfaces.
+                var settings = corner.Original.settings?.Pointer ?? IntPtr.Zero;
+                if (settings != corner.Settings || corner.Percent != percent)
                 {
                     Array.Clear(corner.Profiles);
-                    corner.Settings = corner.Original.settings?.Pointer ?? IntPtr.Zero;
+                    corner.Settings = settings;
+                    corner.Percent = percent;
                 }
                 var next = group == Surface.Stock ? corner.Original :
-                    corner.Profiles[(int)group] ??= CreateProfile(corner.Original, label);
+                    corner.Profiles[(int)group] ??= CreateScaledProfile(corner.Original, label, percent);
                 if (live.Pointer != next.Pointer) owner.SetWheelTireFriction(i, next);
                 corner.Applied = next;
             }
@@ -147,15 +167,17 @@ internal sealed class WheelTraction
 
     internal void Restore()
     {
-        if (corners != null && vehicle && vehicle.initialized)
+        // Authority can change while VPP is suspended. Restore retained
+        // solver models too, provided they are still the ones we installed.
+        if (corners != null && vehicle)
         {
-            for (int i = 0; i < corners.Length && i < vehicle.wheelCount; i++)
+            for (int i = 0; i < corners.Length; i++)
             {
                 var corner = corners[i];
                 if (corner?.Applied == null || corner.Applied.Pointer == corner.Original.Pointer) continue;
                 try
                 {
-                    if (vehicle.GetWheelTireFriction(i)?.Pointer == corner.Applied.Pointer)
+                    if (i < vehicle.wheelCount && vehicle.GetWheelTireFriction(i)?.Pointer == corner.Applied.Pointer)
                         vehicle.SetWheelTireFriction(i, corner.Original);
                 }
                 catch (Exception e) { MelonLogger.Warning("[WheelTraction] Restore: " + e.Message); }

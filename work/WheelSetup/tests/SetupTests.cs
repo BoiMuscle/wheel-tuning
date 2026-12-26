@@ -283,7 +283,7 @@ internal static class SetupTests
         Install(fresh);
         VerifyArchive("MelonLoader.x64.zip", fresh, 164);
         Check(File.ReadAllBytes(Path.Combine(fresh, Mod)).SequenceEqual(Current), "current mod bytes");
-        Check(AssemblyName.GetAssemblyName(Path.Combine(fresh, Mod)).Version == new Version(1,4,0,0), "release 1.4.0");
+        Check(AssemblyName.GetAssemblyName(Path.Combine(fresh, Mod)).Version == new Version(1,5,0,0), "release 1.5.0");
         Check(Directory.Exists(Path.Combine(fresh, RuntimeRoot)) == !system, "local runtime decision");
         Check(!Directory.Exists(Path.Combine(fresh, "WheelTuning Backups")), "no backup on clean install");
         Check(!Directory.Exists(Path.Combine(fresh, "UserData")), "no user settings created");

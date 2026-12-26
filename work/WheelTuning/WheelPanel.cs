@@ -14,7 +14,7 @@ namespace WheelTuning
         private static readonly int[] Minimum = { 100, 100, 100, 0, 100 };
         private static readonly int[] Maximum = { 140, 160, 115, 30, 200 };
         private static readonly int[] Defaults = { 100, 100, 100, 0, 100 };
-        // The public slider values always describe the paid setup. Only the
+        // The five fitment values always describe the paid setup. Only the
         // render preview and an explicit purchase may read the draft.
         private readonly int[] values = (int[])Defaults.Clone();
         private readonly int[] draft = (int[])Defaults.Clone();
@@ -27,6 +27,27 @@ namespace WheelTuning
         internal bool IsOpen { get; private set; }
         // Set by the controller only while the local truck is eligible on the blue tarp.
         internal bool HasVehicle { get; set; }
+        // Grip is live and independent of the mechanic's paid fitment and draft.
+        private const int MinGrip = 100, MaxGrip = 200;
+        private int tractionPercent = MinGrip;
+        private bool tractionAvailable;
+        internal bool TractionAvailable
+        {
+            get => tractionAvailable;
+            set
+            {
+                tractionAvailable = value;
+                if (!value) CloseTraction();
+            }
+        }
+        internal int TractionPercent
+        {
+            get => tractionPercent;
+            set => tractionPercent = Math.Clamp(value, MinGrip, MaxGrip);
+        }
+        internal bool TractionOpen { get; private set; }
+        internal Action TractionClosed { get; set; }
+        private bool AnyOpen => IsOpen || TractionOpen;
         internal string NetworkStatus { get; set; } = "";
         internal int Pebbles { get; set; }
         internal int Price { get; set; } = 50;
@@ -49,11 +70,14 @@ namespace WheelTuning
         private const float TrackWidth = PanelWidth - Margin * 2, RowHeight = 68, RowTop = 90;
         private static readonly float Footer = RowTop + RowHeight * Names.Length + 2;
         private static readonly float PanelHeight = Footer + 132;
+        private const float GripFooter = RowTop + RowHeight + 2;
+        private float Height => TractionOpen ? GripFooter + 82 : PanelHeight;
         // Use one coordinate system for the collapsed and expanded controls.
         // Both right edges sit 20 points inside the right of the viewport.
         private static readonly Rect Launcher = new Rect(PanelWidth - 155, 0, 155, 36);
         private static readonly Rect CloseButton = new Rect(PanelWidth - Margin - 110, 14, 110, 30);
         private static readonly Rect ResetButton = new Rect(Margin, Footer + 40, 133, 46);
+        private static readonly Rect GripReset = new Rect(Margin, GripFooter + 16, 133, 46);
         private static readonly Rect ApplyButton = new Rect(165, Footer + 40, TrackWidth - 145, 46);
         private CursorLockMode oldLock;
         private bool oldVisible, purchasing, applyPressed, closePressed;
@@ -75,13 +99,28 @@ namespace WheelTuning
         private void Open()
         {
             if (IsOpen || !HasVehicle) return;
+            CloseTraction();
             values.CopyTo(draft, 0);
+            IsOpen = true;
+            CaptureCursor();
+        }
+
+        private void OpenTraction()
+        {
+            if (TractionOpen || !TractionAvailable) return;
+            Close();
+            TractionOpen = true;
+            CaptureCursor();
+        }
+
+        private void CaptureCursor()
+        {
             oldLock = Cursor.lockState;
             oldVisible = Cursor.visible;
             selected = 0;
-            IsOpen = true;
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
+            Layout();
         }
 
         private void Apply()
@@ -115,43 +154,78 @@ namespace WheelTuning
         {
             if (!IsOpen) return;
             IsOpen = false;
+            PreviewVisible = false;
+            values.CopyTo(draft, 0);
+            try { Closed?.Invoke(); }
+            finally { ReleaseCursor(); }
+        }
+
+        internal void CloseTraction()
+        {
+            if (!TractionOpen) return;
+            TractionOpen = false;
+            ReleaseCursor();
+            TractionClosed?.Invoke();
+        }
+
+        private void ReleaseCursor()
+        {
             dragging = -1;
             direction = 0;
             applyPressed = closePressed = false;
             scale = 0;
-            PreviewVisible = false;
-            values.CopyTo(draft, 0);
-            try
-            {
-                Closed?.Invoke();
-                Cursor.lockState = oldLock;
-            }
+            try { Cursor.lockState = oldLock; }
             finally { Cursor.visible = oldVisible; }
+        }
+
+        private void CloseActive()
+        {
+            if (TractionOpen) CloseTraction();
+            else Close();
         }
 
         internal void Update()
         {
-            if (!HasVehicle || !Application.isFocused)
+            if (!Application.isFocused)
             {
-                Close();
+                CloseActive();
                 return;
             }
+            if (!HasVehicle) Close();
+            if (!HasVehicle && !TractionAvailable) return;
             try { HandleInput(); }
-            catch { Close(); throw; }
+            catch { CloseActive(); throw; }
+        }
+
+        private void Layout()
+        {
+            int w = Screen.width, h = Screen.height;
+            if (w <= 0 || h <= 0) { scale = 0; return; }
+            scale = MathF.Min(Math.Clamp(h / 1080f, 0.95f, 2f),
+                MathF.Min(w / (PanelWidth + 40), h / (Height + 40)));
+            originX = w - MathF.Round((PanelWidth + 20) * scale);
+            originY = MathF.Round(20 * scale);
         }
 
         private void HandleInput()
         {
             var keys = Keyboard.current;
-            if (keys != null && keys.digit1Key.wasPressedThisFrame)
+            if (HasVehicle && keys != null && keys.digit1Key.wasPressedThisFrame)
             {
                 if (IsOpen) { Close(); return; }
                 if (EditingText()) return;
                 Open();
                 return;
             }
-            if (!IsOpen && !LauncherVisible) return;
-            if (IsOpen)
+            if (TractionAvailable && keys != null && keys.digit2Key.wasPressedThisFrame)
+            {
+                if (EditingText()) return;
+                if (TractionOpen) CloseTraction();
+                else OpenTraction();
+                return;
+            }
+            if (!AnyOpen && !LauncherVisible) return;
+            if (AnyOpen)
             {
                 if (Cursor.lockState != CursorLockMode.None) Cursor.lockState = CursorLockMode.None;
                 if (!Cursor.visible) Cursor.visible = true;
@@ -159,29 +233,26 @@ namespace WheelTuning
 
             // Read the game's active Input System directly. IMGUI can receive only
             // repaint events when Unity's legacy input manager is disabled.
-            int w = Screen.width, h = Screen.height;
-            if (w <= 0 || h <= 0) return;
-            scale = MathF.Min(Math.Clamp(h / 1080f, 0.95f, 2f),
-                MathF.Min(w / (PanelWidth + 40), h / (PanelHeight + 40)));
-            originX = w - MathF.Round((PanelWidth + 20) * scale);
-            originY = MathF.Round(20 * scale);
+            Layout();
+            if (scale <= 0) return;
+            int rows = TractionOpen ? 1 : draft.Length;
             var mouse = Mouse.current;
             if (mouse != null)
             {
                 Vector2 p = mouse.position.ReadValue();
-                pointer = new Vector2((p.x - originX) / scale, (h - p.y - originY) / scale);
+                pointer = new Vector2((p.x - originX) / scale, (Screen.height - p.y - originY) / scale);
                 bool pressed = mouse.leftButton.wasPressedThisFrame;
-                if (!IsOpen)
+                if (!AnyOpen)
                 {
                     if (pressed && PointerVisible && Launcher.Contains(pointer) && !EditingText()) Open();
                     return;
                 }
                 if (pressed)
                 {
-                    applyPressed = ApplyButton.Contains(pointer) && CanApply;
+                    applyPressed = IsOpen && ApplyButton.Contains(pointer) && CanApply;
                     closePressed = CloseButton.Contains(pointer);
-                    if (ResetButton.Contains(pointer)) { Reset(); return; }
-                    for (int i = 0; i < draft.Length; i++)
+                    if ((TractionOpen ? GripReset : ResetButton).Contains(pointer)) { Reset(); return; }
+                    for (int i = 0; i < rows; i++)
                     {
                         float top = RowTop + i * RowHeight;
                         if (pointer.x < Margin - 7 || pointer.x > Margin + TrackWidth + 7 ||
@@ -194,7 +265,8 @@ namespace WheelTuning
                 {
                     int i = dragging;
                     float t = Math.Clamp((pointer.x - Margin) / TrackWidth, 0f, 1f);
-                    draft[i] = Minimum[i] + (int)MathF.Round(t * (Maximum[i] - Minimum[i]));
+                    if (TractionOpen) TractionPercent = MinGrip + (int)MathF.Round(t * (MaxGrip - MinGrip));
+                    else draft[i] = Minimum[i] + (int)MathF.Round(t * (Maximum[i] - Minimum[i]));
                 }
                 if (!mouse.leftButton.isPressed)
                 {
@@ -202,22 +274,23 @@ namespace WheelTuning
                     bool confirm = applyPressed && ApplyButton.Contains(pointer);
                     bool cancel = closePressed && CloseButton.Contains(pointer);
                     applyPressed = closePressed = false;
-                    if (cancel) { Close(); return; }
+                    if (cancel) { CloseActive(); return; }
                     if (confirm) { Apply(); return; }
                 }
             }
             else { dragging = -1; applyPressed = closePressed = false; }
-            if (!IsOpen) return;
+            if (!AnyOpen) return;
             if (keys == null || dragging >= 0 || applyPressed || closePressed) { direction = 0; return; }
-            if (keys.ctrlKey.isPressed && keys.f10Key.wasPressedThisFrame) { Apply(); return; }
+            if (IsOpen && keys.ctrlKey.isPressed && keys.f10Key.wasPressedThisFrame) { Apply(); return; }
             if (keys.homeKey.wasPressedThisFrame) { Reset(); return; }
-            if (keys.upArrowKey.wasPressedThisFrame) selected = (selected + values.Length - 1) % values.Length;
-            if (keys.downArrowKey.wasPressedThisFrame) selected = (selected + 1) % values.Length;
+            if (keys.upArrowKey.wasPressedThisFrame) selected = (selected + rows - 1) % rows;
+            if (keys.downArrowKey.wasPressedThisFrame) selected = (selected + 1) % rows;
             int step = (keys.rightArrowKey.isPressed ? 1 : 0) - (keys.leftArrowKey.isPressed ? 1 : 0);
             float now = Time.unscaledTime;
             if (step != 0 && (step != direction || now >= nextStep))
             {
-                draft[selected] = Math.Clamp(draft[selected] + step, Minimum[selected], Maximum[selected]);
+                if (TractionOpen) TractionPercent += step;
+                else draft[selected] = Math.Clamp(draft[selected] + step, Minimum[selected], Maximum[selected]);
                 nextStep = now + (direction == step ? 0.055f : 0.36f);
             }
             direction = step;
@@ -225,7 +298,8 @@ namespace WheelTuning
 
         private void Reset()
         {
-            Defaults.CopyTo(draft, 0);
+            if (TractionOpen) TractionPercent = MinGrip;
+            else Defaults.CopyTo(draft, 0);
             direction = 0;
             dragging = -1;
         }
@@ -280,26 +354,39 @@ namespace WheelTuning
         private static string Amount(int i, int value) =>
             i == HeightRow ? value == 0 ? "0 cm" : $"+{value} cm" : value + "%";
 
-        private void DrawRow(int i)
+        private void DrawRow(int i, string name, int min, int max, int current, int proposed)
         {
             float top = RowTop + RowHeight * i;
-            float perUnit = TrackWidth / (Maximum[i] - Minimum[i]);
-            float progress = (draft[i] - Minimum[i]) * perUnit;
-            float marker = Margin + (values[i] - Minimum[i]) * perUnit;
-            bool focused = HasVehicle && selected == i;
-            Color tint = !HasVehicle ? Line : focused ? Accent : Active;
-            Print(label, Names[i], focused ? Accent : Text, Margin - 2, top, 190, 24);
-            bool changed = draft[i] != values[i];
-            string amount = changed ? Amount(i, values[i]) + "  to  " + Amount(i, draft[i]) : Amount(i, values[i]);
+            float perUnit = TrackWidth / (max - min);
+            float progress = (proposed - min) * perUnit;
+            float marker = Margin + (current - min) * perUnit;
+            bool focused = selected == i;
+            Color tint = focused ? Accent : Active;
+            Print(label, name, focused ? Accent : Text, Margin - 2, top, 190, 24);
+            bool changed = proposed != current;
+            string amount = changed ? Amount(i, current) + "  to  " + Amount(i, proposed) : Amount(i, current);
             Print(label, amount, focused ? Accent : changed ? Active : Text,
                 PanelWidth - Margin - 180, top, 182, 24, TextAnchor.MiddleRight);
             Fill(Margin, top + 32, TrackWidth, 5, Line);
             Fill(Margin, top + 32, progress, 5, tint);
-            Fill(marker - 1, top + 29, 2, 11, Dim);
+            if (changed) Fill(marker - 1, top + 29, 2, 11, Dim);
             Fill(Margin + progress - 6, top + 26, 12, 17, Back);
-            Fill(Margin + progress - 4, top + 27, 8, 15, focused ? Accent : HasVehicle ? Text : Dim);
-            Print(fine, Amount(i, Minimum[i]), Dim, Margin - 2, top + 43, 72, 22);
-            Print(fine, Amount(i, Maximum[i]), Dim, PanelWidth - Margin - 70, top + 43, 72, 22, TextAnchor.MiddleRight);
+            Fill(Margin + progress - 4, top + 27, 8, 15, focused ? Accent : Text);
+            Print(fine, Amount(i, min), Dim, Margin - 2, top + 43, 72, 22);
+            Print(fine, Amount(i, max), Dim, PanelWidth - Margin - 70, top + 43, 72, 22, TextAnchor.MiddleRight);
+        }
+
+        private void DrawTraction()
+        {
+            Print(title, "Traction", Text, Margin - 2, 12, 235, 32);
+            DrawButton(CloseButton, "Close   [2]", true);
+            Print(fine, "Changes take effect immediately.", Active, Margin - 2, 44, TrackWidth + 4, 36);
+            Fill(Margin, 82, TrackWidth, 1, Line);
+            DrawRow(0, "Tire grip", MinGrip, MaxGrip, TractionPercent, TractionPercent);
+            Fill(Margin, GripFooter, TrackWidth, 1, Line);
+            DrawButton(GripReset, "Reset   [Home]", true);
+            Print(fine, "Left / Right   Adjust by 1%", Dim,
+                PanelWidth - Margin - 220, GripFooter + 16, 222, 46, TextAnchor.MiddleRight);
         }
 
         private void DrawPurchase()
@@ -320,7 +407,7 @@ namespace WheelTuning
 
         internal void OnGUI()
         {
-            if (scale <= 0 || Event.current.type != EventType.Repaint || (!IsOpen && !LauncherVisible)) return;
+            if (scale <= 0 || Event.current.type != EventType.Repaint || (!AnyOpen && !LauncherVisible)) return;
             Color color = GUI.color, content = GUI.contentColor;
             int depth = GUI.depth;
             try
@@ -329,7 +416,7 @@ namespace WheelTuning
                 GUI.contentColor = Color.white;
                 button ??= MakeStyle(true);
                 button.fontSize = (int)MathF.Round(13 * scale);
-                if (!IsOpen)
+                if (!AnyOpen)
                 {
                     DrawButton(Launcher, "Wheel tuning   [1]", true);
                     Fill(Launcher.x, Launcher.y, 3, Launcher.height, Accent);
@@ -341,21 +428,27 @@ namespace WheelTuning
                 title.fontSize = (int)MathF.Round(21 * scale);
                 label.fontSize = (int)MathF.Round(16 * scale);
                 fine.fontSize = (int)MathF.Round(13 * scale);
-                Fill(3, 4, PanelWidth, PanelHeight, new Color(0, 0, 0, 0.26f));
-                Fill(0, 0, PanelWidth, PanelHeight, Back);
+                Fill(3, 4, PanelWidth, Height, new Color(0, 0, 0, 0.26f));
+                Fill(0, 0, PanelWidth, Height, Back);
                 Fill(0, 0, PanelWidth, 3, Accent);
+                if (TractionOpen)
+                {
+                    DrawTraction();
+                    return;
+                }
                 Print(title, "Wheel tuning", Text, Margin - 2, 12, 235, 32);
                 DrawButton(CloseButton, Changed ? "Discard   [1]" : "Close   [1]", true);
                 string status = !string.IsNullOrWhiteSpace(NetworkStatus) ? NetworkStatus :
                     "Stay on the blue tarp while you tune your wheels.";
                 Print(fine, status, HasVehicle ? Active : Dim, Margin - 2, 44, TrackWidth + 4, 36);
                 Fill(Margin, 82, TrackWidth, 1, Line);
-                for (int i = 0; i < values.Length; i++) DrawRow(i);
+                for (int i = 0; i < values.Length; i++)
+                    DrawRow(i, Names[i], Minimum[i], Maximum[i], values[i], draft[i]);
                 DrawPurchase();
             }
             catch
             {
-                Close();
+                CloseActive();
                 throw;
             }
             finally

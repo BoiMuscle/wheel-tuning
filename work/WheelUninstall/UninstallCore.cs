@@ -26,7 +26,7 @@ namespace WheelSetup
         private const RegexOptions Pattern = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
         private static readonly Regex BackupName = new Regex(@"^WheelTuning-\d{8}-\d{6}-[a-f0-9]{8}\.dll\.bak$", Pattern);
         private static readonly Regex DataName = new Regex(
-            @"^(?:(?:presets|presets-v3-[a-f0-9]{64})\.json(?:\.pending)?|presets-v3-legacy-owner\.txt)(?:\.[a-f0-9]{32}\.tmp)?$", Pattern);
+            @"^(?:(?:presets|presets-v3-[a-f0-9]{64})\.json(?:\.pending)?|(?:presets-v3-legacy-owner|traction-percent)\.txt)(?:\.[a-f0-9]{32}\.tmp)?$", Pattern);
         private static readonly Regex LogName = new Regex(@"^\d{2}-\d{1,2}-\d{1,2}_\d{1,2}-\d{1,2}-\d{1,2}\.log$", Pattern);
         private static readonly Lazy<Dictionary<string, string>> Catalog =
             new Lazy<Dictionary<string, string>>(ReadCatalog);

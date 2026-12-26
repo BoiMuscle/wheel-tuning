@@ -14,7 +14,10 @@ namespace WheelTuning;
 internal static class WheelNetwork
 {
     private const string Property = WheelWire.Property;
+    private const string TractionProperty = WheelWire.TractionProperty;
+    private readonly record struct Announcement(string Geometry, string Traction);
     private static readonly List<(WheelSeat Seat, string Value)> guests = new();
+    private static readonly Dictionary<WheelSeat, string> guestTraction = new();
     private static readonly Comparison<(WheelSeat Seat, string Value)> Order =
         (a, b) => a.Seat.Owner.CompareTo(b.Seat.Owner);
     private static NetworkRunner runner;
@@ -22,11 +25,12 @@ internal static class WheelNetwork
     private static WheelSeat self;
     private static int hostOwner, hostActor;
     private static double pollAt, retryAt, logAt;
-    private static string written, attempted;
+    private static Announcement written, attempted;
     private static bool observed;
     private static double Now => Environment.TickCount64 / 1000d;
     internal static string Status { get; private set; } = "Waiting for a vehicle";
     internal static bool CanApplyLocal { get; private set; }
+    internal static bool CanAdjustTraction { get; private set; }
 
     internal static void Initialize() => Reset();
     internal static void Shutdown() => Reset();
@@ -36,12 +40,12 @@ internal static class WheelNetwork
         try
         {
             // Withdraw our own announcement only while still on that runner.
-            if (written != null && runner && runner.IsRunning && runner.IsInSession)
+            if (written != default && runner && runner.IsRunning && runner.IsInSession)
             {
                 var client = runner._cloudServices?._communicator?.Client;
                 var mine = client?.LocalPlayer;
                 if (mine != null && mine.IsLocal && mine.ActorNumber == self.Actor
-                    && client.InRoom && Read(mine) == written) Write(mine, null);
+                    && client.InRoom && ReadPair(mine) == written) Write(mine, default);
             }
         }
         catch (Exception ex) { Warn(ex); }
@@ -49,10 +53,11 @@ internal static class WheelNetwork
         wire = null;
         self = default;
         guests.Clear();
+        guestTraction.Clear();
         hostOwner = hostActor = 0;
         pollAt = retryAt = 0;
-        attempted = written = null;
-        observed = CanApplyLocal = false;
+        attempted = written = default;
+        observed = CanApplyLocal = CanAdjustTraction = false;
         Status = "Waiting for a vehicle";
     }
 
@@ -63,18 +68,24 @@ internal static class WheelNetwork
         MelonLogger.Warning("Wheel Tuning sync: " + ex.Message);
     }
 
-    private static string Read(Actor actor)
+    private static string Read(Actor actor) => ReadValue(actor, Property);
+    private static Announcement ReadPair(Actor actor) => new(Read(actor), ReadValue(actor, TractionProperty));
+
+    private static string ReadValue(Actor actor, string property)
     {
         var props = actor.CustomProperties;
-        Il2CppSystem.Object key = Property;
+        Il2CppSystem.Object key = property;
         return props != null && props.ContainsKey(key) ? props[key]?.ToString() : null;
     }
 
-    private static bool Write(Actor actor, string value)
+    private static bool Write(Actor actor, Announcement value)
     {
         if (!actor.IsLocal || actor.IsInactive) return false;
         var properties = new PhotonHashtable();
-        properties[(Il2CppSystem.Object)Property] = value == null ? null : (Il2CppSystem.Object)value;
+        // Publish both values in a single actor update. Null withdraws the
+        // companion on legacy hosts and withdraws both when leaving.
+        properties[(Il2CppSystem.Object)Property] = value.Geometry == null ? null : (Il2CppSystem.Object)value.Geometry;
+        properties[(Il2CppSystem.Object)TractionProperty] = value.Traction == null ? null : (Il2CppSystem.Object)value.Traction;
         return actor.SetCustomProperties(properties, null);
     }
 
@@ -150,6 +161,7 @@ internal static class WheelNetwork
     private static void ReadGuests(Room room)
     {
         guests.Clear();
+        guestTraction.Clear();
         if (room.PlayerCount <= 1) return;
         foreach (var player in UnityEngine.Object.FindObjectsOfType<FusionPlayer>())
         {
@@ -158,8 +170,11 @@ internal static class WheelNetwork
             var owner = player.Object.InputAuthority;
             var actor = Resolve(runner, room, owner);
             if (actor == null) continue;
-            string value = Read(actor);
-            if (value != null) guests.Add((new WheelSeat(owner.Raw, actor.ActorNumber, player.Object.Id.Raw), value));
+            var value = ReadPair(actor);
+            if (value.Geometry == null) continue;
+            var seat = new WheelSeat(owner.Raw, actor.ActorNumber, player.Object.Id.Raw);
+            guests.Add((seat, value.Geometry));
+            if (value.Traction != null) guestTraction[seat] = value.Traction;
         }
         guests.Sort(Order); // enumeration order must never trigger a property write
     }
@@ -167,11 +182,12 @@ internal static class WheelNetwork
     private static void Wait(string message)
     {
         if (wire != null) Reset();
-        CanApplyLocal = false;
+        CanApplyLocal = CanAdjustTraction = false;
         Status = message;
     }
 
-    internal static void Tick(FusionPlayer local, float diameter, float width, float wheelbase, float lift, float track)
+    internal static void Tick(FusionPlayer local, float diameter, float width, float wheelbase, float lift, float track,
+        int percent = 100)
     {
         try
         {
@@ -186,7 +202,7 @@ internal static class WheelNetwork
             if (session.IsSinglePlayer)
             {
                 if (wire != null) Reset();
-                CanApplyLocal = true;
+                CanApplyLocal = CanAdjustTraction = true;
                 Status = "Single player";
                 return;
             }
@@ -239,17 +255,24 @@ internal static class WheelNetwork
             }
             var localValue = new WheelSettings(diameter, width, wheelbase, lift, track);
             if (!localValue.IsValid) localValue = WheelSettings.Default;
-            string desired;
+            if (percent is < 100 or > 200) percent = 100;
+            Announcement desired;
             if (wire.IsHost)
             {
                 ReadGuests(room);
-                desired = wire.Publish(localValue, guests);
+                string geometry = wire.Publish(localValue, guests);
+                desired = new(geometry, wire.PublishTraction(percent, guestTraction));
             }
-            else desired = wire.Subscribe(localValue, Read(host));
+            else
+            {
+                var snapshot = ReadPair(host);
+                string geometry = wire.Subscribe(localValue, snapshot.Geometry);
+                desired = new(geometry, wire.SubscribeTraction(percent, snapshot.Traction));
+            }
 
-            string echoed = Read(mine);
-            bool ready = desired != null && echoed == desired;
-            if (desired != echoed && (desired != null || written != null)
+            var echoed = ReadPair(mine);
+            bool ready = desired != default && echoed == desired;
+            if (desired != echoed && (desired != default || written != default)
                 && (desired != attempted || now >= retryAt))
             {
                 attempted = desired;
@@ -262,6 +285,7 @@ internal static class WheelNetwork
                 MelonLogger.Msg(wire.IsHost ? "Wheel Tuning host marker visible." : "Wheel Tuning offer visible.");
             }
             CanApplyLocal = wire.CanApplyLocal;
+            CanAdjustTraction = wire.CanAdjustTraction;
             Status = wire.IsHost
                 ? observed ? $"Hosting · {wire.PeerCount} synced" : "Hosting · waiting for sync"
                 : !wire.HasHost ? "Compatible host mod not detected · stock wheels"
@@ -273,6 +297,36 @@ internal static class WheelNetwork
             Wait("Co-op sync unavailable · stock wheels");
             Warn(ex);
         }
+    }
+
+    // A respawn or a host change can occur between property polls. Never
+    // carry the previous seat's acknowledgement over to the replacement.
+    internal static bool MatchesLocalSeat(FusionPlayer local)
+    {
+        try
+        {
+            return CanApplyLocal && wire != null && runner && runner.IsRunning && runner.IsInSession
+                && runner.IsServer == wire.IsHost && runner.LocalPlayer.Raw == self.Owner
+                && local && local.Runner == runner && local.Object && local.Object.IsValid
+                && local.HasInputAuthority && local.Object.InputAuthority.Raw == self.Owner
+                && local.Object.Id.Raw == self.Car;
+        }
+        catch (Exception ex) { Warn(ex); return false; }
+    }
+
+    // Only the host runs another owner's authoritative solver. A legacy
+    // geometry-only offer grants no permission to alter that tire model.
+    internal static bool TryGetTraction(FusionPlayer remote, out int percent)
+    {
+        percent = 100;
+        try
+        {
+            return CanAdjustTraction && wire != null && wire.IsHost && runner && runner.IsRunning
+                && runner.IsServer && runner.IsInSession && remote && remote.Runner == runner
+                && remote.Object && remote.Object.IsValid && !remote.HasInputAuthority && remote.HasStateAuthority
+                && wire.TryGetTraction(remote.Object.InputAuthority.Raw, remote.Object.Id.Raw, out percent);
+        }
+        catch (Exception ex) { Warn(ex); return false; }
     }
 
     internal static bool TryGet(FusionPlayer remote, out float diameter, out float width, out float wheelbase,
