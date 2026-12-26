@@ -16,10 +16,12 @@ internal static class WheelNetwork
     private const string Property = WheelWire.Property;
     private const string TractionProperty = WheelWire.TractionProperty;
     private const string FitmentProperty = WheelWire.FitmentProperty;
-    private readonly record struct Announcement(string Geometry, string Traction, string Fitment);
+    private const string TravelProperty = WheelWire.TravelProperty;
+    private readonly record struct Announcement(string Geometry, string Traction, string Fitment, string Travel);
     private static readonly List<(WheelSeat Seat, string Value)> guests = new();
     private static readonly Dictionary<WheelSeat, string> guestTraction = new();
     private static readonly Dictionary<WheelSeat, string> guestFitments = new();
+    private static readonly Dictionary<WheelSeat, string> guestTravel = new();
     private static readonly Comparison<(WheelSeat Seat, string Value)> Order =
         (a, b) => a.Seat.Owner.CompareTo(b.Seat.Owner);
     private static NetworkRunner runner;
@@ -34,6 +36,7 @@ internal static class WheelNetwork
     internal static bool CanApplyLocal { get; private set; }
     internal static bool CanAdjustTraction { get; private set; }
     internal static bool CanExtendFitment => CanApplyLocal && (wire == null || wire.CanExtendFitment);
+    internal static bool CanAdjustTravel => CanApplyLocal && (wire == null || wire.CanAdjustTravel);
 
     internal static void Initialize() => Reset();
     internal static void Shutdown() => Reset();
@@ -58,6 +61,7 @@ internal static class WheelNetwork
         guests.Clear();
         guestTraction.Clear();
         guestFitments.Clear();
+        guestTravel.Clear();
         hostOwner = hostActor = 0;
         pollAt = retryAt = 0;
         attempted = written = default;
@@ -74,7 +78,8 @@ internal static class WheelNetwork
 
     private static string Read(Actor actor) => ReadValue(actor, Property);
     private static Announcement ReadAnnouncement(Actor actor) =>
-        new(Read(actor), ReadValue(actor, TractionProperty), ReadValue(actor, FitmentProperty));
+        new(Read(actor), ReadValue(actor, TractionProperty), ReadValue(actor, FitmentProperty),
+            ReadValue(actor, TravelProperty));
 
     private static string ReadValue(Actor actor, string property)
     {
@@ -87,11 +92,12 @@ internal static class WheelNetwork
     {
         if (!actor.IsLocal || actor.IsInactive) return false;
         var properties = new PhotonHashtable();
-        // A single actor update keeps the legacy projection, exact setup
-        // and grip coherent. Null withdraws unsupported or obsolete values.
+        // One actor update keeps the legacy projection, exact setup, grip
+        // and travel coherent. Null withdraws unsupported or obsolete values.
         properties[(Il2CppSystem.Object)Property] = value.Geometry == null ? null : (Il2CppSystem.Object)value.Geometry;
         properties[(Il2CppSystem.Object)TractionProperty] = value.Traction == null ? null : (Il2CppSystem.Object)value.Traction;
         properties[(Il2CppSystem.Object)FitmentProperty] = value.Fitment == null ? null : (Il2CppSystem.Object)value.Fitment;
+        properties[(Il2CppSystem.Object)TravelProperty] = value.Travel == null ? null : (Il2CppSystem.Object)value.Travel;
         return actor.SetCustomProperties(properties, null);
     }
 
@@ -169,6 +175,7 @@ internal static class WheelNetwork
         guests.Clear();
         guestTraction.Clear();
         guestFitments.Clear();
+        guestTravel.Clear();
         if (room.PlayerCount <= 1) return;
         foreach (var player in UnityEngine.Object.FindObjectsOfType<FusionPlayer>())
         {
@@ -183,6 +190,7 @@ internal static class WheelNetwork
             guests.Add((seat, value.Geometry));
             if (value.Traction != null) guestTraction[seat] = value.Traction;
             if (value.Fitment != null) guestFitments[seat] = value.Fitment;
+            if (value.Travel != null) guestTravel[seat] = value.Travel;
         }
         guests.Sort(Order); // enumeration order must never trigger a property write
     }
@@ -194,8 +202,7 @@ internal static class WheelNetwork
         Status = message;
     }
 
-    internal static void Tick(FusionPlayer local, float diameter, float width, float wheelbase, float lift, float track,
-        int percent = 100)
+    internal static void Tick(FusionPlayer local, WheelSettings localValue, int tractionPercent)
     {
         try
         {
@@ -261,23 +268,22 @@ internal static class WheelNetwork
                 hostActor = host.ActorNumber;
                 wire = new WheelWire(seat, hostOwner, hostActor, (uint)Random.Shared.Next(1, int.MaxValue));
             }
-            var localValue = new WheelSettings(diameter, width, wheelbase, lift, track);
             if (!localValue.IsValid) localValue = WheelSettings.Default;
-            if (percent is < 100 or > 200) percent = 100;
+            if (tractionPercent is < 100 or > 200) tractionPercent = 100;
             Announcement desired;
             if (wire.IsHost)
             {
                 ReadGuests(room);
                 string geometry = wire.Publish(localValue, guests);
-                desired = new(geometry, wire.PublishTraction(percent, guestTraction),
-                    wire.PublishFitment(localValue, guestFitments));
+                desired = new(geometry, wire.PublishTraction(tractionPercent, guestTraction),
+                    wire.PublishFitment(localValue, guestFitments), wire.PublishTravel(localValue, guestTravel));
             }
             else
             {
                 var snapshot = ReadAnnouncement(host);
                 string geometry = wire.Subscribe(localValue, snapshot.Geometry);
-                desired = new(geometry, wire.SubscribeTraction(percent, snapshot.Traction),
-                    wire.SubscribeFitment(localValue, snapshot.Fitment));
+                desired = new(geometry, wire.SubscribeTraction(tractionPercent, snapshot.Traction),
+                    wire.SubscribeFitment(localValue, snapshot.Fitment), wire.SubscribeTravel(localValue, snapshot.Travel));
             }
 
             var echoed = ReadAnnouncement(mine);
@@ -301,6 +307,7 @@ internal static class WheelNetwork
                 : !wire.HasHost ? "Compatible host mod not detected · stock wheels"
                 : !CanApplyLocal ? "Waiting for host confirmation"
                 : !CanExtendFitment ? "Co-op · 140% tires / 115% wheelbase max"
+                : !CanAdjustTravel ? "Co-op · stock suspension travel"
                 : $"Co-op connected · {wire.PeerCount} synced";
         }
         catch (Exception ex)
@@ -340,23 +347,14 @@ internal static class WheelNetwork
         catch (Exception ex) { Warn(ex); return false; }
     }
 
-    internal static bool TryGet(FusionPlayer remote, out float diameter, out float width, out float wheelbase,
-        out float lift, out float track)
+    internal static bool TryGet(FusionPlayer remote, out WheelSettings settings)
     {
-        diameter = width = wheelbase = track = 1f;
-        lift = 0f;
+        settings = WheelSettings.Default;
         try
         {
-            if (!CanApplyLocal || wire == null || !remote || remote.Runner != runner
-                || !remote.Object || !remote.Object.IsValid
-                || !wire.TryGet(remote.Object.InputAuthority.Raw, remote.Object.Id.Raw, out var settings))
-                return false;
-            diameter = settings.Diameter;
-            width = settings.Width;
-            wheelbase = settings.Wheelbase;
-            lift = settings.Lift;
-            track = settings.Track;
-            return true;
+            return CanApplyLocal && wire != null && remote && remote.Runner == runner
+                && remote.Object && remote.Object.IsValid
+                && wire.TryGet(remote.Object.InputAuthority.Raw, remote.Object.Id.Raw, out settings);
         }
         catch (Exception ex) { Warn(ex); return false; }
     }

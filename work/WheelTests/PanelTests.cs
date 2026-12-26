@@ -32,6 +32,7 @@ internal static class PanelTests
             Time.unscaledTime += seconds;
             panel.Update();
             GUI.labels.Clear();
+            GUI.fills.Clear();
             panel.OnGUI();
         }
         void One() => Tick(k => k.digit1Key.wasPressedThisFrame = true);
@@ -52,6 +53,13 @@ internal static class PanelTests
             Rect r = GUI.labels[label];
             MouseAt(r.x + r.width / 2, r.y + r.height / 2, true);
             MouseAt(r.x + r.width / 2, r.y + r.height / 2, false);
+        }
+        Rect GaugeBar(string caption)
+        {
+            Rect label = GUI.labels[caption];
+            // The colored portion is drawn over the full-length background.
+            return GUI.fills.FindLast(r => r.x >= label.x + label.width &&
+                r.y >= label.y && r.y + r.height <= label.y + label.height);
         }
 
         Check(panel.TractionPercent == 100, "starts at 100%");
@@ -77,7 +85,8 @@ internal static class PanelTests
         Two();
         Check(panel.TractionOpen && !panel.IsOpen && Cursor.visible && Cursor.lockState == CursorLockMode.None,
             "2 opens off the tarp and captures the cursor");
-        Check(GUI.labels.ContainsKey("Tire grip") && !GUI.labels.ContainsKey("Tire diameter"),
+        Check(GUI.labels.ContainsKey("Tire grip") && !GUI.labels.ContainsKey("Tire diameter") &&
+            !GUI.labels.ContainsKey("Suspension travel") && !GUI.labels.ContainsKey("Illustrative range"),
             "only grip controls are drawn");
         panel.Close();
         One();
@@ -163,6 +172,88 @@ internal static class PanelTests
         Tick(k => k.homeKey.wasPressedThisFrame = true);
         Apply();
         Check(applies == 3 && lastApplied == WheelSettings.Default, "free stock reset");
+        Check(panel.Travel == 1f, "travel starts at 100%");
+        One();
+        Check(GUI.labels.ContainsKey("Suspension travel") && GUI.labels.ContainsKey("Illustrative range"),
+            "sixth slider and travel comparison visible");
+        Check(GaugeBar("Stock").width > 0 && GaugeBar("Selected").width == GaugeBar("Stock").width,
+            "stock and selected ranges start equal");
+        Tick(k => k.upArrowKey.wasPressedThisFrame = true);
+        Right();
+        Check(!panel.TryPreview(out _) && panel.Travel == 1f && GUI.labels.ContainsKey("100%  to  101%"),
+            "keyboard reaches travel in one-percent steps without moving the parked car");
+        panel.PreviewVisible = true; // stale result from a prior render pass
+        Tick();
+        Check(!GUI.labels.ContainsKey("Live preview") && GUI.labels.ContainsKey("Apply to test travel on uneven ground."),
+            "travel does not claim a static preview");
+        float travelY = y + 5 * 68;
+        MouseAt(left + 187, travelY, true);
+        Check(GaugeBar("Selected").width == 1.5f * GaugeBar("Stock").width && panel.Travel == 1f,
+            "150 percent range displayed during drag without committing");
+        MouseAt(left + 374, travelY, true);
+        MouseAt(left + 374, travelY, false);
+        Right();
+        Check(GaugeBar("Selected").width == 2 * GaugeBar("Stock").width && !panel.TryPreview(out _),
+            "travel clamps at 200 percent with a double range bar");
+        panel.TravelSupported = false;
+        Tick();
+        Check(GUI.labels.ContainsKey("This host uses stock travel. Apply saves your choice."),
+            "legacy host limits are clear before Apply");
+        Apply();
+        var maxTravel = WheelSettings.Default with { Travel = 2f };
+        Check(applies == 4 && panel.Travel == 2f && lastApplied == maxTravel && panel.TractionPercent == 102,
+            "travel alone applies without editing grip");
+        Check(!new PreviewFit(WheelSettings.Default, maxTravel).Visible,
+            "a changed travel limit alone cannot move the static preview");
+        One();
+        Check(GUI.labels.ContainsKey("This host uses stock travel.") && panel.Travel == 2f,
+            "legacy host keeps saved travel and shows its active limit");
+        panel.TravelSupported = true;
+        Tick(k => k.homeKey.wasPressedThisFrame = true);
+        Check(panel.Travel == 2f && GaugeBar("Stock").width == GaugeBar("Selected").width,
+            "Home drafts stock without changing installed travel");
+        One();
+        One();
+        Check(panel.Travel == 2f && GaugeBar("Selected").width == GaugeBar("Stock").width * 2,
+            "closing discards the reset draft");
+        Click("Stock   [Home]");
+        Right();
+        Check(panel.TryPreview(out draft) && draft.Travel == 1f && draft.Diameter == 1.01f &&
+            new PreviewFit(maxTravel, draft).Visible, "mixed drafts still preview the tire change");
+        Click("Stock   [Home]");
+        Apply();
+        Check(applies == 5 && panel.Travel == 1f && lastApplied == WheelSettings.Default, "reset travel to stock");
+
+        foreach (var (w, h) in new[] { (640, 480), (1280, 720), (3840, 2160) })
+        {
+            Screen.width = w;
+            Screen.height = h;
+            One();
+            foreach (var rect in GUI.labels.Values)
+                Check(rect.x >= 0 && rect.y >= 0 && rect.x + rect.width <= w && rect.y + rect.height <= h,
+                    "label fits viewport " + h);
+            Check(GUI.fills.TrueForAll(r => r.x >= 0 && r.y >= 0 && r.x + r.width <= w && r.y + r.height <= h),
+                "control backgrounds fit viewport " + h);
+            Rect row = GUI.labels["Suspension travel"];
+            Rect foot = GUI.labels["Apply for free   [Ctrl+F10]"];
+            Check(row.y > GUI.labels["Track width"].y && GaugeBar("Selected").y > row.y + row.height &&
+                GaugeBar("Selected").y < foot.y && GaugeBar("Stock").width > 0, "gauge fits above Apply " + h);
+            // Infer the slider endpoints from the rendered title and button.
+            float pointerY = row.y + row.height * 34 / 24;
+            float pointerX = foot.x + foot.width;
+            MouseAt(pointerX, pointerY, true);
+            MouseAt(pointerX, pointerY, false);
+            Check(MathF.Abs(GaugeBar("Selected").width - GaugeBar("Stock").width * 2) <= 1,
+                "scaled travel drag reaches full range " + h);
+            Click("Apply for free   [Ctrl+F10]");
+            Check(lastApplied == maxTravel && !panel.IsOpen, "scaled Apply accepts travel " + h);
+            One();
+            Click("Stock   [Home]");
+            Click("Apply for free   [Ctrl+F10]");
+            Check(lastApplied == WheelSettings.Default && !panel.IsOpen, "scaled reset and apply " + h);
+        }
+        Screen.width = 1920;
+        Screen.height = 1080;
         Two();
         MouseAt(left + 374, y, true);
         panel.TractionAvailable = false;

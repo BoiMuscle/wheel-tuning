@@ -29,13 +29,18 @@ internal sealed class WheelWire
     // geometry. Only a matching offer on this channel opts a vehicle into grip.
     internal const string TractionProperty = "wheelTuning.traction.v1";
     private const string GripSnapshot = "T1", GripOffer = "G1";
-    private const int GripSize = 34; // owner, actor, car, nonce, 1-byte percent
+    // v4/v5 and T1 require exact lengths, and older readers reject reserved
+    // bits. Give travel its own opt-in, reusing the same percent codec.
+    internal const string TravelProperty = "wheelTuning.travel.v1";
+    private const string TravelSnapshot = "S1", TravelOffer = "W1";
+    private const int PercentSize = 34; // owner, actor, car, nonce, 1-byte percent
     private readonly record struct Entry(WheelSeat Seat, uint Generation, ulong Dimensions);
     private readonly Dictionary<int, Entry> active = new();
     private readonly Dictionary<int, ulong> fitments = new();
     private readonly Dictionary<int, int> grip = new();
+    private readonly Dictionary<int, int> travel = new();
     private readonly StringBuilder buffer = new();
-    private string cached, cachedGrip, cachedFitment;
+    private string cached, cachedGrip, cachedFitment, cachedTravel;
     private readonly uint generation;
     private readonly WheelSeat self;
     private readonly int hostOwner, hostActor;
@@ -44,6 +49,7 @@ internal sealed class WheelWire
     internal bool CanApplyLocal => IsHost || (HasHost && active.ContainsKey(self.Owner));
     internal bool CanExtendFitment => IsHost || (CanApplyLocal && fitments.ContainsKey(self.Owner));
     internal bool CanAdjustTraction => IsHost || (CanApplyLocal && grip.ContainsKey(self.Owner));
+    internal bool CanAdjustTravel => IsHost || (CanApplyLocal && travel.ContainsKey(self.Owner));
     internal int PeerCount => active.Count - (active.ContainsKey(self.Owner) ? 1 : 0);
 
     internal WheelWire(WheelSeat local, int host, int actor, uint nonce)
@@ -63,8 +69,8 @@ internal sealed class WheelWire
             Wheelbase = MathF.Min(value.Wheelbase, WheelSettings.LegacyMaxWheelbase) };
     }
 
-    // A whole setup travels as one value. The five 12-bit fields store
-    // multipliers in thousandths and lift in mm, leaving four reserved bits.
+    // Preserve the original five geometry fields exactly. Suspension travel
+    // is negotiated separately, so decoding these bytes always gives 100%.
     internal static ulong Pack(WheelSettings value)
     {
         if (!value.IsValid) throw new ArgumentOutOfRangeException(nameof(value));
@@ -148,6 +154,7 @@ internal sealed class WheelWire
         active.Clear();
         fitments.Clear();
         grip.Clear();
+        travel.Clear();
         var mine = new Entry(self, generation, Pack(LegacyFitment(local)));
         active.Add(self.Owner, mine);
         buffer.Clear().Append(Snapshot);
@@ -177,6 +184,7 @@ internal sealed class WheelWire
         active.Clear();
         fitments.Clear();
         grip.Clear();
+        travel.Clear();
         if (snapshot == null || snapshot.Length < Header + Size || snapshot.Length > Header + Limit * Size
             || (snapshot.Length - Header) % Size != 0 || !snapshot.StartsWith(Snapshot, StringComparison.Ordinal)
             || snapshot.Contains('\0')
@@ -202,8 +210,11 @@ internal sealed class WheelWire
         settings = WheelSettings.Default;
         if (!CanApplyLocal || owner == self.Owner || !active.TryGetValue(owner, out var row)
             || row.Seat.Car != car) return false;
-        return Decode(CanExtendFitment && fitments.TryGetValue(owner, out ulong full)
-            ? full : row.Dimensions, out settings);
+        if (!Decode(CanExtendFitment && fitments.TryGetValue(owner, out ulong full)
+            ? full : row.Dimensions, out settings)) return false;
+        if (CanAdjustTravel && travel.TryGetValue(owner, out var percent))
+            settings = settings with { Travel = percent / 100f };
+        return true;
     }
 
     private bool ReadFitment(ReadOnlySpan<char> text, out Entry full)
@@ -262,7 +273,7 @@ internal sealed class WheelWire
         return Finish(ref cachedFitment);
     }
 
-    private bool ReadGrip(ReadOnlySpan<char> text, out WheelSeat seat, out byte percent)
+    private bool ReadPercent(ReadOnlySpan<char> text, out WheelSeat seat, out byte percent)
     {
         percent = 0;
         return ReadIdentity(text, out seat, out var nonce)
@@ -271,56 +282,76 @@ internal sealed class WheelWire
             && percent is >= 100 and <= 200;
     }
 
-    // Call immediately after Publish. A property is accepted only from the
-    // actor that supplied that exact seat's current valid geometry offer.
-    internal string PublishTraction(int percent, IReadOnlyDictionary<WheelSeat, string> guests)
+    internal string PublishTraction(int percent, IReadOnlyDictionary<WheelSeat, string> guests) =>
+        PublishPercent(percent, guests, GripSnapshot, GripOffer, grip, ref cachedGrip);
+
+    internal string SubscribeTraction(int percent, string snapshot) =>
+        SubscribePercent(percent, snapshot, GripSnapshot, GripOffer, grip, ref cachedGrip);
+
+    private static int TravelPercent(WheelSettings local)
+    {
+        if (!local.IsValid) throw new ArgumentOutOfRangeException(nameof(local));
+        return (int)MathF.Round(local.Travel * 100f);
+    }
+
+    internal string PublishTravel(WheelSettings local, IReadOnlyDictionary<WheelSeat, string> guests) =>
+        PublishPercent(TravelPercent(local), guests, TravelSnapshot, TravelOffer, travel, ref cachedTravel);
+
+    internal string SubscribeTravel(WheelSettings local, string snapshot) =>
+        SubscribePercent(TravelPercent(local), snapshot, TravelSnapshot, TravelOffer, travel, ref cachedTravel);
+
+    // Call after Publish. Each companion comes from the same actor as an
+    // accepted geometry offer. A bad companion only affects its own channel.
+    private string PublishPercent(int percent, IReadOnlyDictionary<WheelSeat, string> guests,
+        string header, string offer, Dictionary<int, int> values, ref string cache)
     {
         if (!IsHost || !HasHost) throw new InvalidOperationException();
         if (percent is < 100 or > 200) throw new ArgumentOutOfRangeException(nameof(percent));
-        grip.Clear();
-        buffer.Clear().Append(GripSnapshot);
+        values.Clear();
+        buffer.Clear().Append(header);
         Write(generation);
         WriteIdentity(self, generation);
         Write((uint)percent, "X2");
         foreach (var row in active.Values)
         {
             if (row.Seat == self || !guests.TryGetValue(row.Seat, out var value)
-                || value == null || value.Length != Header + GripSize || value.Contains('\0')
-                || !value.StartsWith(GripOffer, StringComparison.Ordinal)
+                || value == null || value.Length != Header + PercentSize || value.Contains('\0')
+                || !value.StartsWith(offer, StringComparison.Ordinal)
                 || !Hex(value.AsSpan(2), out var epoch) || epoch != generation
-                || !ReadGrip(value.AsSpan(Header), out var seat, out var amount) || seat != row.Seat) continue;
-            grip.Add(seat.Owner, amount);
+                || !ReadPercent(value.AsSpan(Header), out var seat, out var amount) || seat != row.Seat) continue;
+            values.Add(seat.Owner, amount);
             WriteIdentity(row.Seat, row.Generation);
             Write(amount, "X2");
         }
-        return Finish(ref cachedGrip);
+        return Finish(ref cache);
     }
 
     // Require the same host, session and valid geometry roster. Missing,
-    // legacy or malformed traction never disables an otherwise valid H4.
-    internal string SubscribeTraction(int percent, string snapshot)
+    // malformed or unsupported companions never disable the base roster.
+    private string SubscribePercent(int percent, string snapshot, string header, string offer,
+        Dictionary<int, int> values, ref string cache)
     {
         if (IsHost) throw new InvalidOperationException();
         if (percent is < 100 or > 200) throw new ArgumentOutOfRangeException(nameof(percent));
-        grip.Clear();
-        if (!HasHost || snapshot == null || snapshot.Length < Header + GripSize
-            || snapshot.Length > Header + Limit * GripSize || (snapshot.Length - Header) % GripSize != 0
-            || !snapshot.StartsWith(GripSnapshot, StringComparison.Ordinal) || snapshot.Contains('\0')
+        values.Clear();
+        if (!HasHost || snapshot == null || snapshot.Length < Header + PercentSize
+            || snapshot.Length > Header + Limit * PercentSize || (snapshot.Length - Header) % PercentSize != 0
+            || !snapshot.StartsWith(header, StringComparison.Ordinal) || snapshot.Contains('\0')
             || !Hex(snapshot.AsSpan(2), out var epoch) || epoch != active[hostOwner].Generation) return null;
-        for (int i = Header; i < snapshot.Length; i += GripSize)
+        for (int i = Header; i < snapshot.Length; i += PercentSize)
         {
-            if (!ReadGrip(snapshot.AsSpan(i, GripSize), out var seat, out var amount)
-                || (i == Header && seat.Owner != hostOwner) || !grip.TryAdd(seat.Owner, amount))
+            if (!ReadPercent(snapshot.AsSpan(i, PercentSize), out var seat, out var amount)
+                || (i == Header && seat.Owner != hostOwner) || !values.TryAdd(seat.Owner, amount))
             {
-                grip.Clear();
+                values.Clear();
                 return null;
             }
         }
-        buffer.Clear().Append(GripOffer);
+        buffer.Clear().Append(offer);
         Write(epoch);
         WriteIdentity(self, generation);
         Write((uint)percent, "X2");
-        return Finish(ref cachedGrip);
+        return Finish(ref cache);
     }
 
     internal bool TryGetTraction(int owner, uint car, out int percent)

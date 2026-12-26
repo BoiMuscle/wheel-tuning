@@ -28,13 +28,15 @@ internal static class BillingTests
     // The old format stored a snapshot immediately before trying to spend 50.
     private static string LegacyReceipt(WheelPresets presets, string car, int balance, WheelSettings before, WheelSettings after)
     {
+        // Serialize exactly the original five fields, even as WheelSettings evolves.
+        static object OldFit(WheelSettings fit) => new { fit.Diameter, fit.Width, fit.Wheelbase, fit.Lift, fit.Track };
         string path = presets.FilePath + ".pending";
         File.WriteAllText(path, JsonSerializer.Serialize(new
         {
             Model = car,
             StartingBalance = balance,
-            Before = before,
-            After = after
+            Before = OldFit(before),
+            After = OldFit(after)
         }));
         return path;
     }
@@ -60,12 +62,12 @@ internal static class BillingTests
         const string car = "Burro";
         var stock = WheelSettings.Default;
         var previous = new WheelSettings(1.40f, 1.60f, 1.15f, .30f, 2f);
-        var extended = new WheelSettings(2.80f, 1.60f, 1.725f, .30f, 2f);
+        var extended = new WheelSettings(2.80f, 1.60f, 1.725f, .30f, 2f, 2f);
         InProfile((root, presets, billing) =>
         {
             Check(billing.Recover(NoInventoryRead), "no wallet needed for a new profile");
             Check(!billing.Apply(car, stock) && !File.Exists(presets.FilePath), "unchanged stock is a no-op");
-            Check(billing.Apply(car, extended), "all five dimensions apply together without a wallet");
+            Check(billing.Apply(car, extended), "all six dimensions apply together without a wallet");
             Check(presets.Get(car) == extended && Load(root).Get(car) == extended, "extended fit persisted");
             Check(!billing.Apply(car, extended), "repeated apply is a no-op");
             Check(Directory.GetFiles(root).Length == 1, "only the profile is written");
@@ -92,6 +94,7 @@ internal static class BillingTests
                 extended with { Width = .99f }, extended with { Wheelbase = .99f }, extended with { Track = .99f },
                 extended with { Lift = -.01f }, extended with { Diameter = 2.801f }, extended with { Width = 1.61f },
                 extended with { Wheelbase = 1.726f }, extended with { Track = 2.01f }, extended with { Lift = .31f },
+                extended with { Travel = 0f }, extended with { Travel = 2.01f }, extended with { Travel = float.NaN },
                 extended with { Track = float.NaN }, extended with { Lift = float.PositiveInfinity } })
                 Check(!billing.Apply(car, bad), "invalid dimensions rejected");
             Check(presets.Get(car) == stock && !File.Exists(presets.FilePath), "invalid input leaves profile unchanged");
@@ -128,7 +131,7 @@ internal static class BillingTests
                 Check(billing.Apply(car, extended), "a zero balance does not block the next free apply");
             });
         }
-        foreach (var saved in new[] { previous, extended })
+        foreach (var saved in new[] { previous, extended, stock with { Travel = 1.25f } })
         {
             InProfile((root, presets, billing) =>
             {
@@ -191,6 +194,15 @@ internal static class BillingTests
             }
             string corrupt = LegacyReceipt(presets, car, 49, stock, previous);
             Reject<InvalidDataException>(() => billing.Recover(NoInventoryRead), "legacy balance below old price");
+            foreach (float travel in new[] { 0f, 1.5f })
+            {
+                File.WriteAllText(corrupt, JsonSerializer.Serialize(new
+                {
+                    Model = car, StartingBalance = 50, Before = stock, After = previous with { Travel = travel }
+                }));
+                Reject<InvalidDataException>(() => billing.Recover(NoInventoryRead),
+                    "old purchase cannot install a forged travel value");
+            }
             File.WriteAllText(corrupt, "{");
             Reject<JsonException>(() => billing.Recover(NoInventoryRead), "malformed receipt");
             Check(billing.Apply(car, extended) && File.ReadAllText(corrupt) == "{", "bad receipt cannot block free fitment");
