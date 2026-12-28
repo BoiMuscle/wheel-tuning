@@ -11,7 +11,7 @@ namespace WheelTuning;
 
 // Only standard per-player Photon custom properties. No callback interception,
 // changes to room options, direct messages, or writes to another player's data.
-internal static class WheelNetwork
+internal static partial class WheelNetwork
 {
     private const string Property = WheelWire.Property;
     private const string TractionProperty = WheelWire.TractionProperty;
@@ -48,6 +48,7 @@ internal static class WheelNetwork
 
     internal static void Reset()
     {
+        ResetWheelPoses();
         try
         {
             // Withdraw our own announcement only while still on that runner.

@@ -17,5 +17,7 @@
     <Compile Include="..\WheelTuning\WheelPower.cs" Link="WheelPower.cs" />
     <Compile Include="..\WheelTuning\RockLightPlacement.cs" Link="RockLightPlacement.cs" />
     <Compile Include="..\WheelTuning\WheelSimulation.cs" Link="WheelSimulation.cs" />
+    <Compile Include="..\WheelTuning\WheelPoseWire.cs" Link="WheelPoseWire.cs" />
+    <Compile Include="..\WheelTuning\WheelPosePlayback.cs" Link="WheelPosePlayback.cs" />
   </ItemGroup>
 </Project>

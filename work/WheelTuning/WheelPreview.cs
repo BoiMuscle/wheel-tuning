@@ -12,6 +12,7 @@ internal sealed class WheelPreview
     private sealed class Pose
     {
         internal readonly Transform Node;
+        internal float Rise;
         private Vector3 position, scale;
         private bool moved, resized;
 
@@ -50,6 +51,13 @@ internal sealed class WheelPreview
     internal bool Showing { get; private set; }
     internal WheelSettings Draft { get; private set; }
     internal Transform Wheel => wheels.Count == 0 ? null : wheels[0].Mesh.Node;
+    internal float WheelOffset(Transform node)
+    {
+        if (Showing)
+            foreach (var w in wheels)
+                if (w.Mesh.Node == node) return w.Mesh.Rise;
+        return 0f;
+    }
     internal Transform Body { get; private set; }
     internal float BodyOffset { get; private set; }
 
@@ -143,8 +151,9 @@ internal sealed class WheelPreview
         Showing = true;
         foreach (var wheel in wheels)
         {
+            wheel.Mesh.Rise = fit.WheelRise(wheel.Radius);
             wheel.Mesh.Move(frame.TransformVector(new Vector3(fit.Lateral(wheel.X),
-                fit.WheelRise(wheel.Radius), fit.Longitudinal(wheel.Axle))));
+                wheel.Mesh.Rise, fit.Longitudinal(wheel.Axle))));
             wheel.Mesh.Scale(wheel.Axis, fit.DiameterRatio, fit.WidthRatio);
         }
         if (BodyOffset != 0f)

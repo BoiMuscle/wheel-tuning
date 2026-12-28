@@ -24,6 +24,8 @@ git pull --ff-only
 git switch -c feature/my-change
 ```
 
+For a multiplayer wheel rendering change, run a host and a joining game client and compare both cars in the guest’s gameplay camera. Capture them parked and driving, with the same fitted tires on both machines. The diagnostic records wheel heights, physical tire radii and camera frames. [Live co-op test instructions](tests/native/CoopWheelCapture/README.md)
+
 Edit the mod under `work/WheelTuning` and its tests under `work/WheelTests`. For changes to the runtime mod or Windows installer, build a new numbered candidate on the Windows signing PC using its installed game and MelonLoader references. Run from the repository root.
 
 ```powershell
