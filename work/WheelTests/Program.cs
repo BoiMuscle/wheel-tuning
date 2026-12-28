@@ -4,7 +4,7 @@ using WheelTuning;
 
 int assertions = WireTests.Run() + BillingTests.Run() + PreviewTests.Run() + TractionTests.Run()
     + TractionPreferenceTests.Run() + PanelTests.Run() + SuspensionTests.Run() + PowerTests.Run()
-    + RockLightTests.Run();
+    + RockLightTests.Run() + WheelSimulationTests.Run() + WheelDimensionTests.Run();
 var root = Path.Combine(Path.GetTempPath(), "wheel-tuning-test-" + Guid.NewGuid().ToString("N"));
 string path = Path.Combine(root, "presets.json");
 try

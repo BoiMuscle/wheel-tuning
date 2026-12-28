@@ -548,6 +548,31 @@ internal static class WireTests
         check(legacy.TryGet(8,90,out seen) && seen == oldMax && legacy.TryGet(5,95,out seen)
             && seen == oldTall && legacy.CanAdjustTraction && !legacy.CanAdjustTravel,
             "older guest still receives v5 and traction");
+
+        // A parked observer may read the same Photon properties for many
+        // physics frames. A light toggle or a delayed echo must never revert
+        // an already acknowledged wheel setup in that interval.
+        var lights = new Dictionary<WheelSeat, string>();
+        for (int poll = 0; poll < 24; ++poll)
+        {
+            string geometry = host.Publish(max, roster);
+            string traction = host.PublishTraction(153, grip);
+            string fitment = host.PublishFitment(max, full);
+            string suspension = host.PublishTravel(max, travel);
+            string illumination = host.PublishRockLights(poll % 2 == 0, lights);
+            check(geometry == h4 && fitment == h5 && suspension == ack,
+                "parked wheels produce stable host snapshot");
+            check(guest.Subscribe(tall, geometry) == c4 && guest.SubscribeTraction(184,traction) == grip[a]
+                && guest.SubscribeFitment(tall, fitment) == full[a]
+                && guest.SubscribeTravel(tall, suspension) == w1, "parked driver repeats the same offers");
+            string request = guest.SubscribeRockLights(poll % 3 == 0, illumination);
+            if (poll % 4 == 0) lights[a] = request; // Hold the previous light offer between deliveries.
+            check(guest.CanApplyLocal && guest.CanExtendFitment && guest.CanAdjustTravel &&
+                guest.TryGet(h.Owner,h.Car,out seen) && seen == max &&
+                guest.TryGet(b.Owner,b.Car,out seen) && seen == oldMax &&
+                host.TryGet(a.Owner,a.Car,out seen) && seen == tall,
+                "duplicate polls and independent light updates preserve fitted heights");
+        }
         foreach (float invalid in new[] { .99f, 2.01f, float.NaN, float.PositiveInfinity })
         {
             bool rejected = false;

@@ -6,6 +6,7 @@
   <ItemGroup>
     <Compile Include="..\WheelTuning\WheelWire.cs" Link="WheelWire.cs" />
     <Compile Include="..\WheelTuning\WheelSettings.cs" Link="WheelSettings.cs" />
+    <Compile Include="..\WheelTuning\WheelDimensions.cs" Link="WheelDimensions.cs" />
     <Compile Include="..\WheelTuning\WheelBilling.cs" Link="WheelBilling.cs" />
     <Compile Include="..\WheelTuning\PreviewFit.cs" Link="PreviewFit.cs" />
     <Compile Include="..\WheelTuning\WheelTraction.cs" Link="WheelTraction.cs" />
@@ -15,5 +16,6 @@
     <Compile Include="..\WheelTuning\EnginePower.cs" Link="EnginePower.cs" />
     <Compile Include="..\WheelTuning\WheelPower.cs" Link="WheelPower.cs" />
     <Compile Include="..\WheelTuning\RockLightPlacement.cs" Link="RockLightPlacement.cs" />
+    <Compile Include="..\WheelTuning\WheelSimulation.cs" Link="WheelSimulation.cs" />
   </ItemGroup>
 </Project>

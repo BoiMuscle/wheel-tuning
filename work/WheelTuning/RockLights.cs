@@ -51,10 +51,13 @@ internal sealed class RockLights
             retryTireAfter = MathF.Min(15f, retryTireAfter * 2f);
         }
 
-        internal void Illuminate(Transform body)
+        internal void Illuminate(Transform body, WheelGeometry geometry)
         {
             if (!Tire && Time.realtimeSinceStartup >= retryTireAt) FindTire();
             float radius = Collider ? Collider.tireRadius : 0f;
+            var offset = Vector3.zero;
+            if (geometry != null && geometry.TryObserverMountOffset(Wheel, out offset, out float visualRadius))
+                radius = visualRadius;
             float width = InitialWidth * Mathf.Abs(Wheel.lossyScale[WidthAxis]) / InitialWidthScale;
             // Visual-only guests may have no wheel solver. The fitted mesh
             // bounds include the current wheel diameter and width scales.
@@ -89,7 +92,7 @@ internal sealed class RockLights
                 Light.renderingLayerMask = -1;
             }
             var node = Lamp.transform;
-            node.position = Pivot.position + body.right * fit.X + body.up * fit.Y + body.forward * fit.Z;
+            node.position = Pivot.position + offset + body.right * fit.X + body.up * fit.Y + body.forward * fit.Z;
             node.rotation = Quaternion.LookRotation(-body.up + body.right * (fit.X < 0 ? .27f : -.27f)
                 + body.forward * (fit.Z < 0 ? .29f : -.29f), body.forward);
             Light.range = fit.Range;
@@ -113,7 +116,7 @@ internal sealed class RockLights
         mounts.Add(mount);
     }
 
-    internal void Update(GameObject root)
+    internal void Update(GameObject root, WheelGeometry geometry)
     {
         if (car != root) Clear();
         if (!root) return;
@@ -133,7 +136,7 @@ internal sealed class RockLights
                 source ??= new WheelGeometry(root);
                 if (!source.ReadLightMounts(this)) return;
             }
-            foreach (var mount in mounts) mount.Illuminate(body);
+            foreach (var mount in mounts) mount.Illuminate(body, geometry);
         }
         catch
         {

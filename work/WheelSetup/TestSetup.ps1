@@ -2,7 +2,7 @@
 .SYNOPSIS
 Runs the installer's compiled code against isolated fake game folders.
 .EXAMPLE
-.\TestSetup.ps1 -Exe C:\release\Wheel-Tuning-1.9.0-Setup.exe
+.\TestSetup.ps1 -Exe C:\release\Wheel-Tuning-1.9.1-Setup.exe
 .NOTES
 Uses the Windows .NET Framework compiler. Does not run setup's entry point,
 launch a game or prerequisite installer, or change the registry/Steam files.

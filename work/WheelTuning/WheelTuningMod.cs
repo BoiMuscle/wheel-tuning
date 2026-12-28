@@ -1,13 +1,15 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using Il2Cpp;
+using Il2CppFusion.Addons.Physics;
 using MelonLoader;
 using MelonLoader.Utils;
 using UnityEngine;
 
-[assembly: MelonInfo(typeof(WheelTuning.WheelTuningMod), "Wheel Tuning", "1.9.0", "Wheel Tuning contributors")]
+[assembly: MelonInfo(typeof(WheelTuning.WheelTuningMod), "Wheel Tuning", "1.9.1", "Wheel Tuning contributors")]
 [assembly: MelonGame("Funselektor", "over the hill")]
 
 namespace WheelTuning;
@@ -31,12 +33,14 @@ public sealed class WheelTuningMod : MelonMod
     private uint litCar;
     private float nextScan, nextApply, nextError, messageUntil;
     private bool networkingReady;
+    private bool observerFrame, renderCleanupRunning;
 
     private sealed class CarSlot
     {
         internal readonly FusionPlayer Player;
         internal readonly GameObject Root;
         internal WheelGeometry Geometry;
+        private WheelSimulationRole appliedWheelRole;
         private RockLights lights;
         private WheelTraction traction;
         private WheelPower power;
@@ -57,7 +61,7 @@ public sealed class WheelTuningMod : MelonMod
             if (on)
             {
                 lights ??= new RockLights();
-                lights.Update(Root);
+                lights.Update(Root, Geometry);
             }
             else if (lights != null)
             {
@@ -90,7 +94,19 @@ public sealed class WheelTuningMod : MelonMod
             if (power != null && power.Restore()) power = null;
         }
 
-        internal void Advance(float seconds)
+        internal WheelSimulationRole WheelRole(OverlandNetworkRunner session)
+        {
+            var car = Player.vehicleBase;
+            var obj = car.Object;
+            var body = car.cachedRigidbody;
+            var physics = session.RunnerSimulatePhysics3D;
+            return WheelSimulation.Classify(session.IsSinglePlayer || (session.NetworkRunner.IsServer && Player.HasStateAuthority),
+                Player.HasInputAuthority, obj && obj.IsValid && obj.IsInSimulation,
+                car.initialized && !car.paused && body && !body.isKinematic,
+                physics ? physics.ClientPhysicsSimulation : ClientPhysicsSimulation.Disabled);
+        }
+
+        internal void Advance(float seconds, OverlandNetworkRunner session)
         {
             if (Geometry == null && power == null) return;
             if (!Attached || !(Player.HasStateAuthority || Player.HasInputAuthority))
@@ -100,14 +116,27 @@ public sealed class WheelTuningMod : MelonMod
             }
             if (power != null && (Player.Object.InputAuthority.Raw != powerOwner || Player.Object.Id.Raw != powerCar))
                 StopPower();
-            Geometry?.Advance(seconds);
+            if (Geometry != null && appliedWheelRole != WheelSimulationRole.Observer && session &&
+                session.NetworkRunner && Player.Runner == session.NetworkRunner && WheelRole(session) == appliedWheelRole)
+                Geometry.Advance(seconds);
         }
+
+        internal void ApplyGeometry(WheelSettings target, OverlandNetworkRunner session)
+        {
+            Geometry ??= new WheelGeometry(Root);
+            var role = WheelRole(session);
+            if (Geometry.Apply(target, role)) appliedWheelRole = role;
+        }
+
+        internal bool RenderObserver() => Geometry != null && appliedWheelRole == WheelSimulationRole.Observer &&
+            Attached && Geometry.RenderObserver();
 
         internal void ClearGeometry()
         {
             if (Geometry == null) return;
             if (Root) Geometry.Restore();
             Geometry = null;
+            appliedWheelRole = WheelSimulationRole.Observer;
         }
 
         internal void Clear()
@@ -152,7 +181,7 @@ public sealed class WheelTuningMod : MelonMod
     {
         try
         {
-            preview.RestoreFrame();
+            RestoreRenderFrame();
             UpdateGame();
         }
         catch (Exception ex) { StopDrivingTuning(); LeaveTarp(); Report(ex); }
@@ -164,18 +193,20 @@ public sealed class WheelTuningMod : MelonMod
     {
         try
         {
-            preview.RestoreFrame();
+            RestoreRenderFrame();
+            var session = OverlandNetworkRunner.Instance;
             foreach (var slot in cars.Values)
-                slot.Advance(Time.fixedDeltaTime);
+                slot.Advance(Time.fixedDeltaTime, session);
         }
         catch (Exception ex) { Report(ex); }
     }
 
     public override void OnLateUpdate()
     {
-        if (!panel.IsOpen) return;
         try
         {
+            foreach (var slot in cars.Values) observerFrame |= slot.RenderObserver();
+            if (!panel.IsOpen) return;
             if (!panel.TryPreview(out var draft))
             {
                 preview.Cancel();
@@ -193,7 +224,43 @@ public sealed class WheelTuningMod : MelonMod
             panel.PreviewVisible = preview.Show(car.Root, car.Geometry,
                 new PreviewFit(SessionFit(solo, presets.Get(localModel)), SessionFit(solo, draft)));
         }
-        catch (Exception ex) { LeaveTarp(); Report(ex); }
+        catch (Exception ex)
+        {
+            observerFrame = true;
+            RestoreRenderFrame();
+            LeaveTarp();
+            Report(ex);
+        }
+        finally
+        {
+            if (!renderCleanupRunning && (observerFrame || preview.Showing))
+                MelonCoroutines.Start(FinishRenderFrames());
+        }
+    }
+
+    private IEnumerator FinishRenderFrames()
+    {
+        renderCleanupRunning = true;
+        try
+        {
+            var end = new WaitForEndOfFrame();
+            while (cars.Count > 0)
+            {
+                yield return end;
+                RestoreRenderFrame();
+            }
+        }
+        finally { renderCleanupRunning = false; }
+    }
+
+    private void RestoreRenderFrame()
+    {
+        // The mechanic's preview is drawn over the guest's fitted wheels.
+        // Remove those layers in reverse order before the next physics step.
+        preview.RestoreFrame();
+        if (!observerFrame) return;
+        foreach (var slot in cars.Values) slot.Geometry?.RestoreObserverFrame();
+        observerFrame = false;
     }
 
     private bool CurrentCar(out CarSlot slot) =>
@@ -289,17 +356,13 @@ public sealed class WheelTuningMod : MelonMod
                 target = shared;
             try
             {
-                slot.SetLights(canLight && (pair.Key == localId ? litCar != 0 :
-                    !solo && networkingReady && WheelNetwork.TryGetRockLights(slot.Player)));
                 bool authority = slot.Player.HasStateAuthority || slot.Player.HasInputAuthority;
                 slot.SetPower(localAllowed && authority && target.IsValid ? target.Power : 1f);
                 target = target with { Power = 1f };
                 if (target == WheelSettings.Default || !target.IsValid) slot.ClearGeometry();
-                else
-                {
-                    slot.Geometry ??= new WheelGeometry(slot.Root);
-                    slot.Geometry.Apply(target, authority);
-                }
+                else slot.ApplyGeometry(target, session);
+                slot.SetLights(canLight && (pair.Key == localId ? litCar != 0 :
+                    !solo && networkingReady && WheelNetwork.TryGetRockLights(slot.Player)));
             }
             catch (Exception ex) { Report(ex); }
         }
@@ -394,7 +457,7 @@ public sealed class WheelTuningMod : MelonMod
 
     private bool Apply(WheelSettings proposed)
     {
-        preview.RestoreFrame();
+        RestoreRenderFrame();
         if (!panel.IsOpen || !panel.HasVehicle || !proposed.IsValid ||
             !MayTune(OverlandNetworkRunner.Instance) || !MechanicTarp.Eligible(localPlayer) ||
             !ReadyProfile() || !panel.IsOpen || !CurrentCar(out _)) return false;
