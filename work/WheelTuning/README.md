@@ -1,4 +1,4 @@
-# Wheel Tuning 1.9.0 for over the hill
+# Wheel Tuning 1.9.1 for over the hill
 
 Park on the **large blue tarp outside the mechanic’s shop**. Center your vehicle on the tarp and stay in the driving view. If you’re already inside the mechanic’s menu, exit it first.
 
@@ -44,17 +44,19 @@ Press **3** on the top row in driving view to switch the **rock lights** on or o
 
 This Windows Steam build targets **27598189** with MelonLoader **0.7.3** and the **.NET 6 x64** runtime.
 
-Close the game. Run **Wheel-Tuning-1.9.0-Setup.exe**, check the detected game folder and choose **Install**. The installer can update a previous copy, add MelonLoader and supply its runtime. Start the game through Steam. The first launch can take longer while the loader prepares its libraries.
+Close the game. Run **Wheel-Tuning-1.9.1-Setup.exe**, check the detected game folder and choose **Install**. The installer can update a previous copy, add MelonLoader and supply its runtime. Start the game through Steam. The first launch can take longer while the loader prepares its libraries.
 
 If the publisher shared **Wheel-Tuning-Update.exe**, you can use that instead. Enter the GitHub project URL, check the game folder and choose **Install or update**. Use the same button for future releases. **Open ZIP** accepts the signed `Wheel-Tuning-Latest.zip` download. The manual mod ZIP has a different format.
 
 For manual installation with MelonLoader already set up, open **Manage → Browse local files** in Steam. Copy `Mods/WheelTuning.dll` from the release ZIP to the game’s `Mods` folder. Replace the older DLL so only one copy remains. Tire Shop can stay installed.
 
-To remove the mod, close the game and run **Wheel-Tuning-1.9.0-Uninstall.exe**. Clear the saved setups checkbox if you want to keep your settings. Keep the loader if another mod needs it. You can also remove just `Mods/WheelTuning.dll` manually.
+To remove the mod, close the game and run **Wheel-Tuning-1.9.1-Uninstall.exe**. Clear the saved setups checkbox if you want to keep your settings. Keep the loader if another mod needs it. You can also remove just `Mods/WheelTuning.dll` manually.
 
 ## Co-op
 
-Use **1.9.0** on the host and each guest for the full range. The host must enable **Allow Mods** when creating the lobby. Guests wait for host confirmation before the panel becomes available. The host shares applied setups with participating drivers, including people who join later. Drafts stay local.
+Use **1.9.1** on the host and each guest for the full range. The host must enable **Allow Mods** when creating the lobby. Guests wait for host confirmation before the panel becomes available. The host shares applied setups with participating drivers, including people who join later. Drafts stay local.
+
+If the tires look steady on the host but bounce on a guest’s screen, close the game and run the Wheel Tuning updater on each PC. The guest needs the wheel synchronization fix on their own machine.
 
 Engine tuning requires a compatible host and driver. An older host or driver uses fitted engine power for that driver’s vehicle. Hosts from before suspension tuning also use stock travel for the session. Versions that predate extended fitment limit tire diameter to 140% and wheelbase to 115%. Your full setup is saved for solo driving and updated lobbies. Use matching vehicle and tire mods on each machine for consistent dimensions.
 

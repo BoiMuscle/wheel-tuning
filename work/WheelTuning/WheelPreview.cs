@@ -1,8 +1,6 @@
 using System;
-using System.Collections;
 using System.Collections.Generic;
 using Il2CppVehiclePhysics;
-using MelonLoader;
 using UnityEngine;
 
 namespace WheelTuning;
@@ -48,7 +46,6 @@ internal sealed class WheelPreview
     private readonly List<Pose> body = new();
     private GameObject car;
     private WheelGeometry geometry;
-    private bool scheduled;
     private float meanRadius;
     internal bool Showing { get; private set; }
     internal WheelSettings Draft { get; private set; }
@@ -155,23 +152,7 @@ internal sealed class WheelPreview
             var delta = frame.TransformVector(new Vector3(0f, BodyOffset, 0f));
             foreach (var pose in body) pose.Move(delta);
         }
-        if (!scheduled) MelonCoroutines.Start(FinishFrames());
         return true;
-    }
-
-    private IEnumerator FinishFrames()
-    {
-        scheduled = true;
-        try
-        {
-            var wait = new WaitForEndOfFrame();
-            while (car)
-            {
-                yield return wait;
-                RestoreFrame();
-            }
-        }
-        finally { scheduled = false; }
     }
 
     internal void RestoreFrame()

@@ -21,7 +21,9 @@ internal sealed class WheelGeometry
     private float lastSpacing = 1f, lastTrack = 1f, lastLift, lastDiameter = 1f, lastWidth = 1f;
     private float lastTravel = 1f;
     private bool initialized, hasPhysics, fitting, checkingLift, retryTravel;
+    private WheelSimulationRole role;
     private bool growing;
+    private bool observerMoved;
     private WheelHeight requested;
     private string lastLog;
     public string Status { get; private set; } = "Waiting for wheels";
@@ -109,7 +111,7 @@ internal sealed class WheelGeometry
         g.fitting = true;
         try
         {
-            g.Resize(1f, 1f);
+            g.Resize(1f, 1f, fittedOnly: true);
             __state = g;
         }
         catch (Exception e)
@@ -143,7 +145,8 @@ internal sealed class WheelGeometry
     {
         public readonly Transform Node;
         private readonly int axis;
-        private Vector3 original;
+        private Vector3 original, applied;
+        private bool tuned;
         internal ScaledNode(Transform node, int widthAxis)
         {
             Node = node;
@@ -151,14 +154,16 @@ internal sealed class WheelGeometry
             original = node.localScale;
         }
 
-        internal void Set(float diameter, float width, bool refitted)
+        internal void Set(float diameter, float width, bool refitted, bool restoring)
         {
             if (!Node) return;
             var live = Node.localScale;
+            if (restoring && (!tuned || !Same(live, applied))) return;
             if (refitted) original = live;
-            var applied = new Vector3(original.x * (axis == 0 ? width : diameter),
-                                      original.y * (axis == 1 ? width : diameter),
-                                      original.z * (axis == 2 ? width : diameter));
+            applied = new Vector3(original.x * (axis == 0 ? width : diameter),
+                                  original.y * (axis == 1 ? width : diameter),
+                                  original.z * (axis == 2 ? width : diameter));
+            tuned = !Same(original, applied);
             if (!Same(live, applied)) Node.localScale = applied;
         }
     }
@@ -175,9 +180,13 @@ internal sealed class WheelGeometry
         public float offsetX, radius, width, inertia;
         public FittedAxle axle;
         public Vector3 center, start, right, forward, down;
+        public Vector3 mountedAt;
+        public Vector3 beforeRender, renderedAt;
+        public bool movedForRender;
         public readonly List<ScaledNode> scales = new();
         public Steering.WheelData steering;
         public Vector3 steerOrigin;
+        public WheelDimensions hostDimensions;
 
         private SuspensionTravel suspension;
         private bool exposed;
@@ -210,7 +219,7 @@ internal sealed class WheelGeometry
             return state;
         }
 
-        public void SetTravel(float scale)
+        public void SetTravel(float scale, bool rebaseContacts)
         {
             if (scale == 1f && !suspension.Active) return;
             // VPP refreshes the model from these per-instance authoring
@@ -229,7 +238,7 @@ internal sealed class WheelGeometry
                 if (m != null)
                 {
                     float added = next.Droop - m.suspensionTravel * m.suspensionAnchor;
-                    if (m.m_grounded && float.IsFinite(added) && !Near(added, 0f))
+                    if (rebaseContacts && m.m_grounded && float.IsFinite(added) && !Near(added, 0f))
                     {
                         m.m_currentState = Shift(m.m_currentState, added);
                         m.m_contactDepth = SuspensionTravel.Rebase(m.m_contactDepth, added);
@@ -254,7 +263,7 @@ internal sealed class WheelGeometry
                 if (m != null)
                 {
                     float added = next.Droop - m.suspensionTravel * m.suspensionAnchor;
-                    if (m.m_grounded && float.IsFinite(added) && !Near(added, 0f))
+                    if (rebaseContacts && m.m_grounded && float.IsFinite(added) && !Near(added, 0f))
                     {
                         m.m_currentState = Shift(m.m_currentState, added);
                         m.m_contactDepth = SuspensionTravel.Rebase(m.m_contactDepth, added);
@@ -279,7 +288,7 @@ internal sealed class WheelGeometry
                 if (m != null)
                 {
                     float added = next.Droop - m.suspensionTravel * m.suspensionAnchor;
-                    if (m.m_grounded && float.IsFinite(added) && !Near(added, 0f))
+                    if (rebaseContacts && m.m_grounded && float.IsFinite(added) && !Near(added, 0f))
                     {
                         m.m_currentState = Shift(m.m_currentState, added);
                         m.m_contactDepth = SuspensionTravel.Rebase(m.m_contactDepth, added);
@@ -307,7 +316,8 @@ internal sealed class WheelGeometry
         public float ReadInertia() => ray ? ray.inertia : standard ? standard.inertia :
                                       solid ? solid.inertia : collider.wheelInertia;
 
-        public void SetPhysics(VehicleBase owner, float diameter, float lateral, bool refitted)
+        public void SetPhysics(VehicleBase owner, float diameter, float lateral, bool refitted,
+            bool authoritative, bool fittedOnly)
         {
             float live = owner.GetWheelRadius(index);
             // Only the result of a shop operation on unscaled wheels is a new
@@ -318,7 +328,9 @@ internal sealed class WheelGeometry
                 inertia = ReadInertia();
                 width = ReadWidth();
             }
-            float r = radius * diameter, w = width * lateral, moment = inertia * diameter * diameter;
+            var dimensions = new WheelDimensions(radius, inertia).ForSimulation(diameter, hostDimensions,
+                !authoritative && !fittedOnly);
+            float r = dimensions.Radius, moment = dimensions.Inertia, w = width * lateral;
             if (!Near(live, r) || !Near(collider.tireRadius, r))
                 owner.SetWheelRadius(index, r);
             // VPP keeps both an authoring component and a live contact model.
@@ -363,6 +375,10 @@ internal sealed class WheelGeometry
                     model.visualTireWidth = w;
                 }
             }
+            // A Fusion prediction reset owns this field on the client. The
+            // authoring component drives local raycasts, and the solver's
+            // replicated state already contains the absolute host dimensions.
+            if (!authoritative) return;
             var wheels = owner.wheels;
             if (wheels != null && index < wheels.Length && wheels[index] != null)
             {
@@ -491,6 +507,7 @@ internal sealed class WheelGeometry
             }
             if (!c.pivot || c.pivot == body || !c.pivot.parent) return false;
             c.start = c.pivot.localPosition;
+            c.mountedAt = c.start;
             c.right = c.pivot.parent.InverseTransformVector(body.TransformVector(new Vector3(1f, 0f, 0f)));
             c.forward = c.pivot.parent.InverseTransformVector(body.TransformVector(Vector3.forward));
             c.down = c.pivot.parent.InverseTransformVector(body.TransformVector(new Vector3(0f, -1f, 0f)));
@@ -536,9 +553,10 @@ internal sealed class WheelGeometry
         }
         lastSpacing = lastTrack = lastDiameter = lastWidth = 1f;
         lastLift = 0f;
+        lastTravel = 1f;
         initialized = true;
         if (visualsOnly) return true;
-        if (hasPhysics && shopPatches != null)
+        if (hasPhysics && role != WheelSimulationRole.Observer && shopPatches != null)
             activeCars[vehicle.GetInstanceID()] = new WeakReference<WheelGeometry>(this);
         var first = corners[0];
         MelonLogger.Msg($"[WheelGeometry] {car.name}: {corners.Count} wheels, {updaters.Length} visual updaters, "
@@ -570,12 +588,22 @@ internal sealed class WheelGeometry
         return false;
     }
 
-    public bool Apply(WheelSettings target, bool canSeatBody)
+    private bool MissingCorner(Corner c)
+    {
+        if (!c.wheel || !c.pivot || !c.wheel.IsChildOf(car.transform) || (hasPhysics && !c.collider)) return true;
+        if (!c.updater) return false;
+        var target = c.updater.wheelTransform ? c.updater.wheelTransform : c.updater.GetTargetWheel();
+        return target && target != c.wheel;
+    }
+
+    public bool Apply(WheelSettings target, WheelSimulationRole nextRole)
     {
         if (!car || !target.IsValid || fitting) return false;
-        if (initialized && (!hasPhysics && vehicle && vehicle.initialized || ReplacedWheel() ||
-            corners.Exists(c => !c.wheel || !c.pivot || (hasPhysics && !c.collider))))
-            Restore();
+        if (initialized && (role != nextRole || !hasPhysics && vehicle && vehicle.initialized &&
+            vehicle.wheelState?.Length >= 4 || ReplacedWheel() ||
+            corners.Exists(MissingCorner)))
+            Reset(nextRole == WheelSimulationRole.Authoritative);
+        role = nextRole;
         if (!initialized && !Capture())
         {
             Status = "Waiting for four wheel anchors";
@@ -587,26 +615,101 @@ internal sealed class WheelGeometry
             return false;
         }
         float diameter = target.Diameter, lift = target.Lift;
-        SetTravel(canSeatBody && hasPhysics ? target.Travel : 1f);
+        if (role != WheelSimulationRole.Observer && hasPhysics) SetTravel(target.Travel);
+        bool hostFitChanged = role == WheelSimulationRole.Predicted && ReadHostDimensions();
         requested = new WheelHeight(diameter, lift);
         var current = new WheelHeight(lastDiameter, lastLift);
-        var body = canSeatBody && hasPhysics && vehicle ? vehicle.cachedRigidbody : null;
+        var body = role == WheelSimulationRole.Authoritative && hasPhysics && vehicle ? vehicle.cachedRigidbody : null;
         growing = body && !body.isKinematic && (diameter > lastDiameter || lift > lastLift);
         if (growing) { diameter = current.Diameter; lift = current.Lift; }
-        Adjust(diameter, target.Width, target.Wheelbase, lift, target.Track);
+        var applied = new WheelSettings(lastDiameter, lastWidth, lastSpacing, lastLift, lastTrack);
+        if (lastLog == null || WheelDimensions.GeometryChanged(applied, target with { Diameter = diameter, Lift = lift }, hostFitChanged))
+            Adjust(diameter, target.Width, target.Wheelbase, lift, target.Track);
         return true;
+    }
+
+    private bool ReadHostDimensions()
+    {
+        if (!hasPhysics || !vehicle.Object || !vehicle.Object.IsValid) return false;
+        var snapshot = vehicle.vehicleSnapshot;
+        if (snapshot.TickId <= 0) return false;
+        var wheels = snapshot.wheels;
+        bool changed = false;
+        foreach (var c in corners)
+        {
+            if (c.index >= wheels.Length) continue;
+            var ext = wheels.Get(c.index).m_ext0;
+            var dimensions = new WheelDimensions(ext.radius, ext.inertia);
+            if (!dimensions.Valid || dimensions == c.hostDimensions) continue;
+            c.hostDimensions = dimensions;
+            changed = true;
+        }
+        return changed;
     }
 
     internal WheelSettings CurrentFit(WheelSettings fallback) => initialized ?
         new WheelSettings(lastDiameter, lastWidth, lastSpacing, lastLift, lastTrack, lastTravel) : fallback;
 
-    private void SetTravel(float scale)
+    private Vector3 ObserverOffset(Corner c) => new(c.offsetX * (lastTrack - 1f), -lastLift, c.axle.Offset(lastSpacing));
+
+    internal bool TryObserverMountOffset(Transform wheel, out Vector3 worldOffset, out float radius)
+    {
+        worldOffset = Vector3.zero;
+        radius = 0f;
+        if (!initialized || role != WheelSimulationRole.Observer || !car) return false;
+        foreach (var c in corners)
+        {
+            if (c.wheel != wheel) continue;
+            worldOffset = car.transform.TransformVector(ObserverOffset(c));
+            radius = c.radius * lastDiameter;
+            return true;
+        }
+        return false;
+    }
+
+    // Fusion restores suspension motion, but does not replicate the physical
+    // mount offsets. Add those offsets to the current native render pose.
+    // WheelTransformUpdater remains in charge of steering, spin and axle flex.
+    internal bool RenderObserver()
+    {
+        RestoreObserverFrame();
+        if (role != WheelSimulationRole.Observer || !initialized || !car ||
+            (lastLift == 0f && lastTrack == 1f && lastSpacing == 1f)) return false;
+        var body = car.transform;
+        foreach (var c in corners)
+        {
+            if (!c.wheel || !c.wheel.parent) continue;
+            var delta = ObserverOffset(c);
+            if (delta.sqrMagnitude == 0f) continue;
+            c.beforeRender = c.wheel.localPosition;
+            c.renderedAt = c.beforeRender + c.wheel.parent.InverseTransformVector(body.TransformVector(delta));
+            c.movedForRender = observerMoved = true;
+            c.wheel.localPosition = c.renderedAt;
+        }
+        return observerMoved;
+    }
+
+    internal void RestoreObserverFrame()
+    {
+        if (!observerMoved) return;
+        foreach (var c in corners)
+        {
+            if (!c.movedForRender) continue;
+            // A missed render or an external late pose update can replace our
+            // write. The new native pose then already supersedes our offset.
+            if (c.wheel && Same(c.wheel.localPosition, c.renderedAt)) c.wheel.localPosition = c.beforeRender;
+            c.movedForRender = false;
+        }
+        observerMoved = false;
+    }
+
+    private void SetTravel(float scale, bool allowSolver = true)
     {
         if (scale == 1f && lastTravel == 1f && !retryTravel) return;
         Exception problem = null;
         foreach (var c in corners)
         {
-            try { if (c.collider) c.SetTravel(scale); }
+            try { if (c.collider) c.SetTravel(scale, allowSolver && role == WheelSimulationRole.Authoritative); }
             catch (Exception e) { problem ??= e; }
         }
         retryTravel = problem != null;
@@ -630,29 +733,34 @@ internal sealed class WheelGeometry
         Adjust(next.Diameter, lastWidth, lastSpacing, next.Lift, lastTrack);
     }
 
-    private void Resize(float diameter, float width, bool refitted = false, bool restoring = false)
+    private void Resize(float diameter, float width, bool refitted = false, bool restoring = false,
+        bool fittedOnly = false, bool allowSolver = true)
     {
         // An upgrade can swap the active collider before destroying its
         // predecessor. Never write the outgoing radius to the replacement.
         var states = restoring && vehicle ? vehicle.wheelState : null;
         foreach (var c in corners)
         {
-            if (hasPhysics && vehicle && vehicle.initialized && c.collider &&
+            if (role != WheelSimulationRole.Observer && hasPhysics && vehicle && vehicle.initialized && c.collider &&
                 (!restoring || states != null && c.index < states.Length && states[c.index]?.wheelCol == c.collider))
-                c.SetPhysics(vehicle, diameter, width, refitted);
-            foreach (var node in c.scales) node.Set(diameter, width, refitted);
+                c.SetPhysics(vehicle, diameter, width, refitted, allowSolver && role == WheelSimulationRole.Authoritative,
+                    restoring || fittedOnly);
+            foreach (var node in c.scales)
+                if (role != WheelSimulationRole.Observer || node.Node == c.wheel)
+                    node.Set(diameter, width, refitted, restoring);
         }
     }
 
-    private void Adjust(float diameter, float width, float spacing, float lift, float track, bool restoring = false)
+    private void Adjust(float diameter, float width, float spacing, float lift, float track, bool restoring = false,
+        bool allowSolver = true)
     {
-        Resize(diameter, width, restoring: restoring);
+        Resize(diameter, width, restoring: restoring, allowSolver: allowSolver);
         lastDiameter = diameter;
         lastWidth = width;
         // Offset the physical wheel mounts, not spring preload or animated
         // hubs. The suspension still settles under load over its fitted travel.
-        if (!Near(spacing, 1f) || !Near(lastSpacing, 1f) || !Near(lift, 0f) || !Near(lastLift, 0f) ||
-            !Near(track, 1f) || !Near(lastTrack, 1f))
+        bool mountsChanged = !Near(lastSpacing, spacing) || !Near(lastLift, lift) || !Near(lastTrack, track);
+        if (role != WheelSimulationRole.Observer && mountsChanged)
         {
             foreach (var c in corners)
             {
@@ -660,11 +768,13 @@ internal sealed class WheelGeometry
                 float dx = c.offsetX * (track - 1f);
                 float dz = c.axle.Offset(spacing);
                 Vector3 target = c.start + c.right * dx + c.forward * dz + c.down * lift;
-                if (!Same(c.pivot.localPosition, target)) c.pivot.localPosition = target;
+                if ((!restoring || Same(c.pivot.localPosition, c.mountedAt)) && !Same(c.pivot.localPosition, target))
+                    c.pivot.localPosition = target;
+                c.mountedAt = target;
                 if (c.steering != null) c.steering.position = c.steerOrigin + new Vector3(dx, -lift, dz);
             }
         }
-        if (hasPhysics && controller && (!Near(lastSpacing, spacing) || !Near(lastTrack, track)))
+        if (role != WheelSimulationRole.Observer && hasPhysics && controller && (!Near(lastSpacing, spacing) || !Near(lastTrack, track)))
         {
             if (cachedBase > 0f && !Near(lastSpacing, spacing)) controller.m_wheelbase = cachedBase * spacing;
             if (corners.Exists(c => c.steering != null)) controller.m_steering?.RecalculateRelativeSteerRatios();
@@ -674,11 +784,11 @@ internal sealed class WheelGeometry
         lastLift = lift;
         if (growing) return;
         var first = corners[0];
-        Status = hasPhysics && vehicle && vehicle.initialized
+        Status = role != WheelSimulationRole.Observer && hasPhysics && vehicle && vehicle.initialized
             ? $"{vehicle.GetWheelRadius(first.index) * 2f / .0254f:F1}\" diameter  |  {first.ReadWidth() * 100f:F1} cm wide  |  {wheelbase * spacing:F2} m wheelbase"
             : $"Visuals only  |  {wheelbase * spacing:F2} m wheelbase";
         Status += $"  |  +{lift * 100f:F1} cm lift  |  {track * 100f:F0}% track";
-        if (hasPhysics) Status += $"  |  {lastTravel * 100f:F0}% travel";
+        if (role != WheelSimulationRole.Observer && hasPhysics) Status += $"  |  {lastTravel * 100f:F0}% travel";
         if (Status != lastLog && first.wheel)
         {
             lastLog = Status;
@@ -691,6 +801,7 @@ internal sealed class WheelGeometry
                 if (!c.wheel) continue;
                 var point = c.collider ? c.collider.transform.position : c.wheel.position;
                 var at = root.InverseTransformPoint(point);
+                if (role == WheelSimulationRole.Observer) at += ObserverOffset(c);
                 front = MathF.Max(front, at.z);
                 rear = MathF.Min(rear, at.z);
                 if (c.axle.FromMidpoint >= wheelbase * .5f - axleTolerance)
@@ -711,13 +822,17 @@ internal sealed class WheelGeometry
         }
     }
 
-    public void Restore()
+    public void Restore() => Reset(vehicle && vehicle.Object && vehicle.Object.IsValid && vehicle.Object.HasStateAuthority);
+
+    private void Reset(bool allowSolver)
     {
+        RestoreObserverFrame();
         growing = false;
         if (!initialized) return;
-        if (vehicle) activeCars.Remove(vehicle.GetInstanceID());
-        SetTravel(1f);
-        if (car) Adjust(1f, 1f, 1f, 0f, 1f, restoring: true);
+        if (vehicle && activeCars.TryGetValue(vehicle.GetInstanceID(), out var weak) &&
+            weak.TryGetTarget(out var active) && active == this) activeCars.Remove(vehicle.GetInstanceID());
+        if (role != WheelSimulationRole.Observer) SetTravel(1f, allowSolver);
+        if (car) Adjust(1f, 1f, 1f, 0f, 1f, restoring: true, allowSolver: allowSolver);
         initialized = false;
         corners.Clear();
         Status = "Original wheels";
