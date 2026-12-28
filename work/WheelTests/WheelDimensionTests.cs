@@ -16,6 +16,10 @@ internal static class WheelDimensionTests
         var requested = new WheelSettings(1.4f, 1.6f, 1.15f, .18f, 1.71f);
         var stock = WheelSettings.Default;
         var host = new WheelDimensions(.56f, 2.8f);
+        var measuredHost = new WheelDimensions(.631f, 2.8f);
+        Check(measuredHost.NeedsRefresh(measuredHost, .4f), "a guest reset to 0.400 m is repaired even if the host setup has not changed");
+        Check(!measuredHost.NeedsRefresh(measuredHost, .63112f), "wire rounding leaves a matched raycast radius alone");
+        Check(measuredHost.NeedsRefresh(fitted, .631f), "a fresh inertia or radius reaches the native model");
         Check(WheelDimensions.GeometryChanged(stock, requested, false), "apply new Burro fit");
         Check(fitted.ForSimulation(requested.Diameter, host, true) == host,
             "predicted collider follows the host's absolute dimensions with a different local Tire Shop fit");

@@ -8,8 +8,9 @@ using Il2CppFusion.Addons.Physics;
 using MelonLoader;
 using MelonLoader.Utils;
 using UnityEngine;
+using UnityEngine.Rendering;
 
-[assembly: MelonInfo(typeof(WheelTuning.WheelTuningMod), "Wheel Tuning", "1.9.1", "Wheel Tuning contributors")]
+[assembly: MelonInfo(typeof(WheelTuning.WheelTuningMod), "Wheel Tuning", "1.9.2", "Wheel Tuning contributors")]
 [assembly: MelonGame("Funselektor", "over the hill")]
 
 namespace WheelTuning;
@@ -34,6 +35,11 @@ public sealed class WheelTuningMod : MelonMod
     private float nextScan, nextApply, nextError, messageUntil;
     private bool networkingReady;
     private bool observerFrame, renderCleanupRunning;
+    private readonly List<WheelPoseCar> hostPoses = new();
+    private Il2CppSystem.Action<ScriptableRenderContext, Camera> cameraStart;
+    private Il2CppSystem.Action<ScriptableRenderContext, Il2CppSystem.Collections.Generic.List<Camera>> contextEnd;
+    private Camera posingCamera;
+    private bool guestPosesReady;
 
     private sealed class CarSlot
     {
@@ -41,6 +47,7 @@ public sealed class WheelTuningMod : MelonMod
         internal readonly GameObject Root;
         internal WheelGeometry Geometry;
         private WheelSimulationRole appliedWheelRole;
+        private WheelPoseRig poseRig;
         private RockLights lights;
         private WheelTraction traction;
         private WheelPower power;
@@ -94,7 +101,13 @@ public sealed class WheelTuningMod : MelonMod
             if (power != null && power.Restore()) power = null;
         }
 
-        internal WheelSimulationRole WheelRole(OverlandNetworkRunner session)
+        internal bool TryHostPose(out WheelPoseSample sample)
+        {
+            sample = default;
+            return Attached && WheelNetwork.TryGetWheelPose(Player.Object.InputAuthority.Raw, Player.Object.Id.Raw, out sample);
+        }
+
+        internal WheelSimulationRole WheelRole(OverlandNetworkRunner session, bool hostFit)
         {
             var car = Player.vehicleBase;
             var obj = car.Object;
@@ -103,28 +116,54 @@ public sealed class WheelTuningMod : MelonMod
             return WheelSimulation.Classify(session.IsSinglePlayer || (session.NetworkRunner.IsServer && Player.HasStateAuthority),
                 Player.HasInputAuthority, obj && obj.IsValid && obj.IsInSimulation,
                 car.initialized && !car.paused && body && !body.isKinematic,
-                physics ? physics.ClientPhysicsSimulation : ClientPhysicsSimulation.Disabled);
+                physics ? physics.ClientPhysicsSimulation : ClientPhysicsSimulation.Disabled, hostFit);
         }
+
+        internal void ReadHostPose(List<WheelPoseCar> list)
+        {
+            if (list.Count >= WheelPoseWire.MaxCars || !Attached || !Player.HasStateAuthority ||
+                !WheelNetwork.WheelPoseSeat(Player.Object.InputAuthority.Raw, Player.Object.Id.Raw)) return;
+            poseRig ??= new WheelPoseRig(Player.vehicleBase);
+            if (poseRig.ReadHost(Player.Object.InputAuthority.Raw, Player.Object.Id.Raw, out var pose)) list.Add(pose);
+        }
+
+        internal void DrawGuestPose(double now, WheelPreview preview)
+        {
+            if (!TryHostPose(out var sample)) return;
+            poseRig ??= new WheelPoseRig(Player.vehicleBase);
+            poseRig.Draw(sample, now, preview);
+        }
+
+        internal void EndCameraPose() => poseRig?.Restore();
 
         internal void Advance(float seconds, OverlandNetworkRunner session)
         {
             if (Geometry == null && power == null) return;
-            if (!Attached || !(Player.HasStateAuthority || Player.HasInputAuthority))
+            if (!Attached)
             {
                 StopPower();
                 return;
             }
-            if (power != null && (Player.Object.InputAuthority.Raw != powerOwner || Player.Object.Id.Raw != powerCar))
+            if (power != null && (!(Player.HasStateAuthority || Player.HasInputAuthority) ||
+                Player.Object.InputAuthority.Raw != powerOwner || Player.Object.Id.Raw != powerCar))
                 StopPower();
             if (Geometry != null && appliedWheelRole != WheelSimulationRole.Observer && session &&
-                session.NetworkRunner && Player.Runner == session.NetworkRunner && WheelRole(session) == appliedWheelRole)
+                session.NetworkRunner && Player.Runner == session.NetworkRunner &&
+                WheelRole(session, !Player.HasStateAuthority && TryHostPose(out _)) == appliedWheelRole)
                 Geometry.Advance(seconds);
         }
 
         internal void ApplyGeometry(WheelSettings target, OverlandNetworkRunner session)
         {
+            bool verified = TryHostPose(out var host);
+            var role = WheelRole(session, verified);
+            if (!target.IsValid || (target == WheelSettings.Default && !(verified && role == WheelSimulationRole.Predicted)))
+            {
+                ClearGeometry();
+                return;
+            }
             Geometry ??= new WheelGeometry(Root);
-            var role = WheelRole(session);
+            Geometry.VerifiedHostFit = verified ? host.Corners : null;
             if (Geometry.Apply(target, role)) appliedWheelRole = role;
         }
 
@@ -141,6 +180,8 @@ public sealed class WheelTuningMod : MelonMod
 
         internal void Clear()
         {
+            EndCameraPose();
+            poseRig = null;
             SetLights(false);
             StopPower();
             StopTraction();
@@ -160,6 +201,14 @@ public sealed class WheelTuningMod : MelonMod
         WheelGeometry.Initialize();
         try { WheelNetwork.Initialize(); networkingReady = true; }
         catch (Exception ex) { LoggerInstance.Warning("Co-op sync unavailable: " + ex); }
+        try
+        {
+            cameraStart = (Action<ScriptableRenderContext, Camera>)((_, cam) => BeginCameraPose(cam));
+            contextEnd = (Action<ScriptableRenderContext, Il2CppSystem.Collections.Generic.List<Camera>>)((_, _) => EndCameraPose());
+            RenderPipelineManager.add_beginCameraRendering(cameraStart);
+            RenderPipelineManager.add_endContextRendering(contextEnd);
+        }
+        catch (Exception ex) { LoggerInstance.Warning("Guest camera synchronization unavailable: " + ex.Message); }
         LoggerInstance.Msg("Press 3 while driving to switch the rock lights on or off. Press 2 for traction and 1 on the mechanic's blue tarp for free tuning.");
     }
 
@@ -205,6 +254,17 @@ public sealed class WheelTuningMod : MelonMod
     {
         try
         {
+            guestPosesReady = false;
+            if (networkingReady && localPlayer)
+            {
+                if (WheelNetwork.BeginWheelPoseFrame(localPlayer))
+                {
+                    hostPoses.Clear();
+                    foreach (var slot in cars.Values) slot.ReadHostPose(hostPoses);
+                    WheelNetwork.SendWheelPoses(hostPoses);
+                }
+                guestPosesReady = localPlayer.Runner && localPlayer.Runner.IsClient && !localPlayer.Runner.IsServer;
+            }
             foreach (var slot in cars.Values) observerFrame |= slot.RenderObserver();
             if (!panel.IsOpen) return;
             if (!panel.TryPreview(out var draft))
@@ -255,12 +315,35 @@ public sealed class WheelTuningMod : MelonMod
 
     private void RestoreRenderFrame()
     {
+        EndCameraPose();
         // The mechanic's preview is drawn over the guest's fitted wheels.
         // Remove those layers in reverse order before the next physics step.
         preview.RestoreFrame();
         if (!observerFrame) return;
         foreach (var slot in cars.Values) slot.Geometry?.RestoreObserverFrame();
         observerFrame = false;
+    }
+
+    private void BeginCameraPose(Camera camera)
+    {
+        if (!guestPosesReady || !camera || camera.cameraType != CameraType.Game || camera.targetTexture ||
+            camera != Camera.main) return;
+        try
+        {
+            EndCameraPose();
+            posingCamera = camera;
+            double now = Environment.TickCount64 / 1000d;
+            foreach (var slot in cars.Values)
+                slot.DrawGuestPose(now, preview.Showing && slot.Player == localPlayer ? preview : null);
+        }
+        catch (Exception ex) { EndCameraPose(); Report(ex); }
+    }
+
+    private void EndCameraPose()
+    {
+        if (ReferenceEquals(posingCamera, null)) return;
+        foreach (var slot in cars.Values) slot.EndCameraPose();
+        posingCamera = null;
     }
 
     private bool CurrentCar(out CarSlot slot) =>
@@ -359,8 +442,7 @@ public sealed class WheelTuningMod : MelonMod
                 bool authority = slot.Player.HasStateAuthority || slot.Player.HasInputAuthority;
                 slot.SetPower(localAllowed && authority && target.IsValid ? target.Power : 1f);
                 target = target with { Power = 1f };
-                if (target == WheelSettings.Default || !target.IsValid) slot.ClearGeometry();
-                else slot.ApplyGeometry(target, session);
+                slot.ApplyGeometry(target, session);
                 slot.SetLights(canLight && (pair.Key == localId ? litCar != 0 :
                     !solo && networkingReady && WheelNetwork.TryGetRockLights(slot.Player)));
             }
@@ -557,6 +639,8 @@ public sealed class WheelTuningMod : MelonMod
 
     private void ReleaseCars()
     {
+        EndCameraPose();
+        guestPosesReady = false;
         litCar = 0;
         panel.RockLightsAvailable = false;
         panel.TractionAvailable = false;
@@ -586,6 +670,8 @@ public sealed class WheelTuningMod : MelonMod
 
     public override void OnDeinitializeMelon()
     {
+        if (cameraStart != null) RenderPipelineManager.remove_beginCameraRendering(cameraStart);
+        if (contextEnd != null) RenderPipelineManager.remove_endContextRendering(contextEnd);
         panel.Close();
         ReleaseCars();
         WheelGeometry.Shutdown();

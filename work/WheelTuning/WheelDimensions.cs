@@ -9,12 +9,14 @@ internal readonly record struct WheelDimensions(float Radius, float Inertia)
     internal WheelDimensions ForSimulation(float diameter, WheelDimensions host, bool predicting) =>
         predicting && host.Valid ? host : Scale(diameter);
 
+    internal bool NeedsRefresh(WheelDimensions applied, float rayRadius) =>
+        this != applied || !float.IsFinite(rayRadius) || MathF.Abs(rayRadius - Radius) > .0006f;
+
     internal static bool GeometryChanged(WheelSettings applied, WheelSettings target, bool hostChanged) =>
         hostChanged || applied.Diameter != target.Diameter || applied.Width != target.Width ||
         applied.Track != target.Track || applied.Wheelbase != target.Wheelbase || applied.Lift != target.Lift;
 
-    // Fusion transmits the solver dimensions in metres and kg m². They
-    // already include Tire Shop, tuning and any in-progress host growth.
+    // A measured host radius and inertia include fitted tires and gradual growth.
     internal bool Valid => float.IsFinite(Radius) && Radius is > .05f and < 9f &&
         float.IsFinite(Inertia) && Inertia > 0f;
 }

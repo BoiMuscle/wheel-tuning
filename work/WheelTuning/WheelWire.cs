@@ -59,6 +59,8 @@ internal sealed class WheelWire
     internal bool CanAdjustTravel => IsHost || (CanApplyLocal && travel.ContainsKey(self.Owner));
     internal bool CanAdjustPower => IsHost || (CanApplyLocal && power.ContainsKey(self.Owner));
     internal int PeerCount => active.Count - (active.ContainsKey(self.Owner) ? 1 : 0);
+    internal uint HostEpoch => HasHost && active.TryGetValue(hostOwner, out var host) ? host.Generation : 0;
+    internal bool HasSeat(int owner, uint car) => active.TryGetValue(owner, out var row) && row.Seat.Car == car;
 
     internal WheelWire(WheelSeat local, int host, int actor, uint nonce)
     {

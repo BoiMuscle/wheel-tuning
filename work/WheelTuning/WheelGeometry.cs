@@ -22,6 +22,7 @@ internal sealed class WheelGeometry
     private float lastTravel = 1f;
     private bool initialized, hasPhysics, fitting, checkingLift, retryTravel;
     private WheelSimulationRole role;
+    internal WheelPoseCorner[] VerifiedHostFit { private get; set; }
     private bool growing;
     private bool observerMoved;
     private WheelHeight requested;
@@ -375,9 +376,8 @@ internal sealed class WheelGeometry
                     model.visualTireWidth = w;
                 }
             }
-            // A Fusion prediction reset owns this field on the client. The
-            // authoring component drives local raycasts, and the solver's
-            // replicated state already contains the absolute host dimensions.
+            // The authoring component drives local raycasts. Fusion owns the
+            // current and historical solver state on a predicting client.
             if (!authoritative) return;
             var wheels = owner.wheels;
             if (wheels != null && index < wheels.Length && wheels[index] != null)
@@ -631,6 +631,21 @@ internal sealed class WheelGeometry
     private bool ReadHostDimensions()
     {
         if (!hasPhysics || !vehicle.Object || !vehicle.Object.IsValid) return false;
+        if (VerifiedHostFit != null && VerifiedHostFit.Length == corners.Count)
+        {
+            bool refresh = false;
+            foreach (var c in corners)
+            {
+                var actual = VerifiedHostFit[c.index];
+                var dims = new WheelDimensions(actual.Radius, actual.Inertia);
+                if (!dims.Valid) continue;
+                // A native prediction reset can restore the stock raycast radius.
+                // Verify the authoring component the raycast actually reads.
+                refresh |= dims.NeedsRefresh(c.hostDimensions, vehicle.GetWheelRadius(c.index));
+                c.hostDimensions = dims;
+            }
+            return refresh;
+        }
         var snapshot = vehicle.vehicleSnapshot;
         if (snapshot.TickId <= 0) return false;
         var wheels = snapshot.wheels;
