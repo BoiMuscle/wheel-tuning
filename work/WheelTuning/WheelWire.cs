@@ -28,22 +28,26 @@ internal sealed class WheelWire
     // Optional companion. Older clients still read and write unchanged H4/C4
     // geometry. Only a matching offer on this channel opts a vehicle into grip.
     internal const string TractionProperty = "wheelTuning.traction.v1";
-    private const string GripSnapshot = "T1", GripOffer = "G1";
+    private readonly record struct ByteChannel(string Snapshot, string Offer, byte Min, byte Max);
+    private static readonly ByteChannel Grip = new("T1", "G1", 100, 200);
     // v4/v5 and T1 require exact lengths, and older readers reject reserved
     // bits. Give travel its own opt-in, reusing the same percent codec.
     internal const string TravelProperty = "wheelTuning.travel.v1";
-    private const string TravelSnapshot = "S1", TravelOffer = "W1";
+    private static readonly ByteChannel Travel = new("S1", "W1", 100, 200);
     internal const string PowerProperty = "wheelTuning.power.v1";
-    private const string PowerSnapshot = "P1", PowerOffer = "E1";
-    private const int PercentSize = 34; // owner, actor, car, nonce, 1-byte percent
+    private static readonly ByteChannel Power = new("P1", "E1", 100, 200);
+    internal const string RockLightsProperty = "wheelTuning.rockLights.v1";
+    private static readonly ByteChannel RockLights = new("L1", "R1", 0, 1);
+    private const int ByteRowSize = 34; // owner, actor, car, nonce, 1-byte value
     private readonly record struct Entry(WheelSeat Seat, uint Generation, ulong Dimensions);
     private readonly Dictionary<int, Entry> active = new();
     private readonly Dictionary<int, ulong> fitments = new();
     private readonly Dictionary<int, int> grip = new();
     private readonly Dictionary<int, int> travel = new();
     private readonly Dictionary<int, int> power = new();
+    private readonly Dictionary<int, int> rockLights = new();
     private readonly StringBuilder buffer = new();
-    private string cached, cachedGrip, cachedFitment, cachedTravel, cachedPower;
+    private string cached, cachedGrip, cachedFitment, cachedTravel, cachedPower, cachedRockLights;
     private readonly uint generation;
     private readonly WheelSeat self;
     private readonly int hostOwner, hostActor;
@@ -160,6 +164,7 @@ internal sealed class WheelWire
         grip.Clear();
         travel.Clear();
         power.Clear();
+        rockLights.Clear();
         var mine = new Entry(self, generation, Pack(LegacyFitment(local)));
         active.Add(self.Owner, mine);
         buffer.Clear().Append(Snapshot);
@@ -191,6 +196,7 @@ internal sealed class WheelWire
         grip.Clear();
         travel.Clear();
         power.Clear();
+        rockLights.Clear();
         if (snapshot == null || snapshot.Length < Header + Size || snapshot.Length > Header + Limit * Size
             || (snapshot.Length - Header) % Size != 0 || !snapshot.StartsWith(Snapshot, StringComparison.Ordinal)
             || snapshot.Contains('\0')
@@ -281,20 +287,20 @@ internal sealed class WheelWire
         return Finish(ref cachedFitment);
     }
 
-    private bool ReadPercent(ReadOnlySpan<char> text, out WheelSeat seat, out byte percent)
+    private bool ReadByteValue(ReadOnlySpan<char> text, ByteChannel channel, out WheelSeat seat, out byte value)
     {
-        percent = 0;
+        value = 0;
         return ReadIdentity(text, out seat, out var nonce)
             && active.TryGetValue(seat.Owner, out var row) && row.Seat == seat && row.Generation == nonce
-            && byte.TryParse(text[32..], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out percent)
-            && percent is >= 100 and <= 200;
+            && byte.TryParse(text[32..], NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out value)
+            && value >= channel.Min && value <= channel.Max;
     }
 
     internal string PublishTraction(int percent, IReadOnlyDictionary<WheelSeat, string> guests) =>
-        PublishPercent(percent, guests, GripSnapshot, GripOffer, grip, ref cachedGrip);
+        PublishByte(percent, guests, Grip, grip, ref cachedGrip);
 
     internal string SubscribeTraction(int percent, string snapshot) =>
-        SubscribePercent(percent, snapshot, GripSnapshot, GripOffer, grip, ref cachedGrip);
+        SubscribeByte(percent, snapshot, Grip, grip, ref cachedGrip);
 
     private static int SettingPercent(WheelSettings local, float multiplier)
     {
@@ -303,36 +309,42 @@ internal sealed class WheelWire
     }
 
     internal string PublishTravel(WheelSettings local, IReadOnlyDictionary<WheelSeat, string> guests) =>
-        PublishPercent(SettingPercent(local, local.Travel), guests, TravelSnapshot, TravelOffer, travel, ref cachedTravel);
+        PublishByte(SettingPercent(local, local.Travel), guests, Travel, travel, ref cachedTravel);
 
     internal string SubscribeTravel(WheelSettings local, string snapshot) =>
-        SubscribePercent(SettingPercent(local, local.Travel), snapshot, TravelSnapshot, TravelOffer, travel, ref cachedTravel);
+        SubscribeByte(SettingPercent(local, local.Travel), snapshot, Travel, travel, ref cachedTravel);
 
     internal string PublishPower(WheelSettings local, IReadOnlyDictionary<WheelSeat, string> guests) =>
-        PublishPercent(SettingPercent(local, local.Power), guests, PowerSnapshot, PowerOffer, power, ref cachedPower);
+        PublishByte(SettingPercent(local, local.Power), guests, Power, power, ref cachedPower);
 
     internal string SubscribePower(WheelSettings local, string snapshot) =>
-        SubscribePercent(SettingPercent(local, local.Power), snapshot, PowerSnapshot, PowerOffer, power, ref cachedPower);
+        SubscribeByte(SettingPercent(local, local.Power), snapshot, Power, power, ref cachedPower);
+
+    internal string PublishRockLights(bool on, IReadOnlyDictionary<WheelSeat, string> guests) =>
+        PublishByte(on ? 1 : 0, guests, RockLights, rockLights, ref cachedRockLights);
+
+    internal string SubscribeRockLights(bool on, string snapshot) =>
+        SubscribeByte(on ? 1 : 0, snapshot, RockLights, rockLights, ref cachedRockLights);
 
     // Call after Publish. Each companion comes from the same actor as an
     // accepted geometry offer. A bad companion only affects its own channel.
-    private string PublishPercent(int percent, IReadOnlyDictionary<WheelSeat, string> guests,
-        string header, string offer, Dictionary<int, int> values, ref string cache)
+    private string PublishByte(int localValue, IReadOnlyDictionary<WheelSeat, string> guests,
+        ByteChannel channel, Dictionary<int, int> values, ref string cache)
     {
         if (!IsHost || !HasHost) throw new InvalidOperationException();
-        if (percent is < 100 or > 200) throw new ArgumentOutOfRangeException(nameof(percent));
+        if (localValue < channel.Min || localValue > channel.Max) throw new ArgumentOutOfRangeException(nameof(localValue));
         values.Clear();
-        buffer.Clear().Append(header);
+        buffer.Clear().Append(channel.Snapshot);
         Write(generation);
         WriteIdentity(self, generation);
-        Write((uint)percent, "X2");
+        Write((uint)localValue, "X2");
         foreach (var row in active.Values)
         {
             if (row.Seat == self || !guests.TryGetValue(row.Seat, out var value)
-                || value == null || value.Length != Header + PercentSize || value.Contains('\0')
-                || !value.StartsWith(offer, StringComparison.Ordinal)
+                || value == null || value.Length != Header + ByteRowSize || value.Contains('\0')
+                || !value.StartsWith(channel.Offer, StringComparison.Ordinal)
                 || !Hex(value.AsSpan(2), out var epoch) || epoch != generation
-                || !ReadPercent(value.AsSpan(Header), out var seat, out var amount) || seat != row.Seat) continue;
+                || !ReadByteValue(value.AsSpan(Header), channel, out var seat, out var amount) || seat != row.Seat) continue;
             values.Add(seat.Owner, amount);
             WriteIdentity(row.Seat, row.Generation);
             Write(amount, "X2");
@@ -342,29 +354,29 @@ internal sealed class WheelWire
 
     // Require the same host, session and valid geometry roster. Missing,
     // malformed or unsupported companions never disable the base roster.
-    private string SubscribePercent(int percent, string snapshot, string header, string offer,
+    private string SubscribeByte(int localValue, string snapshot, ByteChannel channel,
         Dictionary<int, int> values, ref string cache)
     {
         if (IsHost) throw new InvalidOperationException();
-        if (percent is < 100 or > 200) throw new ArgumentOutOfRangeException(nameof(percent));
+        if (localValue < channel.Min || localValue > channel.Max) throw new ArgumentOutOfRangeException(nameof(localValue));
         values.Clear();
-        if (!HasHost || snapshot == null || snapshot.Length < Header + PercentSize
-            || snapshot.Length > Header + Limit * PercentSize || (snapshot.Length - Header) % PercentSize != 0
-            || !snapshot.StartsWith(header, StringComparison.Ordinal) || snapshot.Contains('\0')
+        if (!HasHost || snapshot == null || snapshot.Length < Header + ByteRowSize
+            || snapshot.Length > Header + Limit * ByteRowSize || (snapshot.Length - Header) % ByteRowSize != 0
+            || !snapshot.StartsWith(channel.Snapshot, StringComparison.Ordinal) || snapshot.Contains('\0')
             || !Hex(snapshot.AsSpan(2), out var epoch) || epoch != active[hostOwner].Generation) return null;
-        for (int i = Header; i < snapshot.Length; i += PercentSize)
+        for (int i = Header; i < snapshot.Length; i += ByteRowSize)
         {
-            if (!ReadPercent(snapshot.AsSpan(i, PercentSize), out var seat, out var amount)
+            if (!ReadByteValue(snapshot.AsSpan(i, ByteRowSize), channel, out var seat, out var amount)
                 || (i == Header && seat.Owner != hostOwner) || !values.TryAdd(seat.Owner, amount))
             {
                 values.Clear();
                 return null;
             }
         }
-        buffer.Clear().Append(offer);
+        buffer.Clear().Append(channel.Offer);
         Write(epoch);
         WriteIdentity(self, generation);
-        Write((uint)percent, "X2");
+        Write((uint)localValue, "X2");
         return Finish(ref cache);
     }
 
@@ -376,4 +388,9 @@ internal sealed class WheelWire
         percent = amount;
         return true;
     }
+
+    internal bool TryGetRockLights(int owner, uint car) =>
+        CanApplyLocal && (IsHost || rockLights.ContainsKey(self.Owner)) && owner != self.Owner &&
+        active.TryGetValue(owner, out var row) && row.Seat.Car == car &&
+        rockLights.TryGetValue(owner, out int on) && on == 1;
 }

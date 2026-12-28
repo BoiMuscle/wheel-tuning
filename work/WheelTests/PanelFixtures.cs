@@ -90,7 +90,7 @@ namespace UnityEngine.InputSystem
     internal sealed class Keyboard
     {
         internal static Keyboard current = new();
-        internal Button digit1Key = new(), digit2Key = new(), ctrlKey = new(), f10Key = new(), homeKey = new();
+        internal Button digit1Key = new(), digit2Key = new(), digit3Key = new(), ctrlKey = new(), f10Key = new(), homeKey = new();
         internal Button upArrowKey = new(), downArrowKey = new(), rightArrowKey = new(), leftArrowKey = new();
     }
     internal sealed class Mouse

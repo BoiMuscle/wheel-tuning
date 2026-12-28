@@ -18,12 +18,14 @@ internal static class WheelNetwork
     private const string FitmentProperty = WheelWire.FitmentProperty;
     private const string TravelProperty = WheelWire.TravelProperty;
     private const string PowerProperty = WheelWire.PowerProperty;
-    private readonly record struct Announcement(string Geometry, string Traction, string Fitment, string Travel, string Power);
+    private const string RockLightsProperty = WheelWire.RockLightsProperty;
+    private readonly record struct Announcement(string Geometry, string Traction, string Fitment, string Travel, string Power, string RockLights);
     private static readonly List<(WheelSeat Seat, string Value)> guests = new();
     private static readonly Dictionary<WheelSeat, string> guestTraction = new();
     private static readonly Dictionary<WheelSeat, string> guestFitments = new();
     private static readonly Dictionary<WheelSeat, string> guestTravel = new();
     private static readonly Dictionary<WheelSeat, string> guestPower = new();
+    private static readonly Dictionary<WheelSeat, string> guestRockLights = new();
     private static readonly Comparison<(WheelSeat Seat, string Value)> Order =
         (a, b) => a.Seat.Owner.CompareTo(b.Seat.Owner);
     private static NetworkRunner runner;
@@ -66,6 +68,7 @@ internal static class WheelNetwork
         guestFitments.Clear();
         guestTravel.Clear();
         guestPower.Clear();
+        guestRockLights.Clear();
         hostOwner = hostActor = 0;
         pollAt = retryAt = 0;
         attempted = written = default;
@@ -83,7 +86,7 @@ internal static class WheelNetwork
     private static string Read(Actor actor) => ReadValue(actor, Property);
     private static Announcement ReadAnnouncement(Actor actor) =>
         new(Read(actor), ReadValue(actor, TractionProperty), ReadValue(actor, FitmentProperty),
-            ReadValue(actor, TravelProperty), ReadValue(actor, PowerProperty));
+            ReadValue(actor, TravelProperty), ReadValue(actor, PowerProperty), ReadValue(actor, RockLightsProperty));
 
     private static string ReadValue(Actor actor, string property)
     {
@@ -103,6 +106,7 @@ internal static class WheelNetwork
         properties[(Il2CppSystem.Object)FitmentProperty] = value.Fitment == null ? null : (Il2CppSystem.Object)value.Fitment;
         properties[(Il2CppSystem.Object)TravelProperty] = value.Travel == null ? null : (Il2CppSystem.Object)value.Travel;
         properties[(Il2CppSystem.Object)PowerProperty] = value.Power == null ? null : (Il2CppSystem.Object)value.Power;
+        properties[(Il2CppSystem.Object)RockLightsProperty] = value.RockLights == null ? null : (Il2CppSystem.Object)value.RockLights;
         return actor.SetCustomProperties(properties, null);
     }
 
@@ -182,6 +186,7 @@ internal static class WheelNetwork
         guestFitments.Clear();
         guestTravel.Clear();
         guestPower.Clear();
+        guestRockLights.Clear();
         if (room.PlayerCount <= 1) return;
         foreach (var player in UnityEngine.Object.FindObjectsOfType<FusionPlayer>())
         {
@@ -198,6 +203,7 @@ internal static class WheelNetwork
             if (value.Fitment != null) guestFitments[seat] = value.Fitment;
             if (value.Travel != null) guestTravel[seat] = value.Travel;
             if (value.Power != null) guestPower[seat] = value.Power;
+            if (value.RockLights != null) guestRockLights[seat] = value.RockLights;
         }
         guests.Sort(Order); // enumeration order must never trigger a property write
     }
@@ -209,7 +215,7 @@ internal static class WheelNetwork
         Status = message;
     }
 
-    internal static void Tick(FusionPlayer local, WheelSettings localValue, int tractionPercent)
+    internal static void Tick(FusionPlayer local, WheelSettings localValue, int tractionPercent, bool lightsOn)
     {
         try
         {
@@ -284,7 +290,7 @@ internal static class WheelNetwork
                 string geometry = wire.Publish(localValue, guests);
                 desired = new(geometry, wire.PublishTraction(tractionPercent, guestTraction),
                     wire.PublishFitment(localValue, guestFitments), wire.PublishTravel(localValue, guestTravel),
-                    wire.PublishPower(localValue, guestPower));
+                    wire.PublishPower(localValue, guestPower), wire.PublishRockLights(lightsOn, guestRockLights));
             }
             else
             {
@@ -292,7 +298,7 @@ internal static class WheelNetwork
                 string geometry = wire.Subscribe(localValue, snapshot.Geometry);
                 desired = new(geometry, wire.SubscribeTraction(tractionPercent, snapshot.Traction),
                     wire.SubscribeFitment(localValue, snapshot.Fitment), wire.SubscribeTravel(localValue, snapshot.Travel),
-                    wire.SubscribePower(localValue, snapshot.Power));
+                    wire.SubscribePower(localValue, snapshot.Power), wire.SubscribeRockLights(lightsOn, snapshot.RockLights));
             }
 
             var echoed = ReadAnnouncement(mine);
@@ -365,6 +371,17 @@ internal static class WheelNetwork
             return CanApplyLocal && wire != null && remote && remote.Runner == runner
                 && remote.Object && remote.Object.IsValid
                 && wire.TryGet(remote.Object.InputAuthority.Raw, remote.Object.Id.Raw, out settings);
+        }
+        catch (Exception ex) { Warn(ex); return false; }
+    }
+
+    internal static bool TryGetRockLights(FusionPlayer remote)
+    {
+        try
+        {
+            return CanApplyLocal && wire != null && runner && runner.IsRunning && runner.IsInSession
+                && remote && remote.Runner == runner && !remote.HasInputAuthority && remote.Object && remote.Object.IsValid
+                && wire.TryGetRockLights(remote.Object.InputAuthority.Raw, remote.Object.Id.Raw);
         }
         catch (Exception ex) { Warn(ex); return false; }
     }

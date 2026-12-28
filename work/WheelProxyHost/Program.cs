@@ -87,10 +87,12 @@ internal static class Program
         _ => Stock
     };
 
-    // The console-only path sends the five Photon properties on adjacent
+    // The console-only path sends the Photon properties on adjacent
     // lines. Preserve single-line H4/C4 for existing Unity mesh observers.
     private static readonly int[] HostGrip = { 100, 128, 200, 143, 100 };
     private static readonly int[] GuestGrip = { 160, 200, 100, 177, 100 };
+    private static readonly bool[] HostLights = { false, true, true, false, false };
+    private static readonly bool[] GuestLights = { false, false, true, true, false };
 
     private static async Task Serve(string pipe, string? echo, bool matrix = false)
     {
@@ -108,11 +110,13 @@ internal static class Program
         var fitments = new Dictionary<WheelSeat, string>();
         var travelOffers = new Dictionary<WheelSeat, string>();
         var powerOffers = new Dictionary<WheelSeat, string>();
+        var lightOffers = new Dictionary<WheelSeat, string>();
         string snapshot = host.Publish(Stock, roster);
         string grip = host.PublishTraction(HostGrip[0], offers);
         string full = host.PublishFitment(Stock, fitments);
         string travel = host.PublishTravel(Stock, travelOffers);
         string power = host.PublishPower(Stock, powerOffers);
+        string lights = host.PublishRockLights(false, lightOffers);
         for (int step = 0; step < 5; ++step)
         {
             WheelSettings setup = matrix ? HostSetup(step) : step is 2 or 3 ? Max : Stock;
@@ -128,6 +132,8 @@ internal static class Program
                     fitments[Late] = late.SubscribeFitment(lateSetup, full);
                     travelOffers[Late] = late.SubscribeTravel(lateSetup, travel);
                     powerOffers[Late] = late.SubscribePower(lateSetup, power);
+                    lightOffers[Late] = late.SubscribeRockLights(true, lights);
+                    Require(!late.TryGetRockLights(Guest.Owner, Guest.Car), "Unconfirmed guest showed other lights");
                     Require(!late.CanAdjustTraction && !late.CanExtendFitment && !late.CanAdjustTravel && !late.CanAdjustPower,
                         "Late offer bypassed approval");
                 }
@@ -139,6 +145,7 @@ internal static class Program
                 fitments.Remove(Late);
                 travelOffers.Remove(Late);
                 powerOffers.Remove(Late);
+                lightOffers.Remove(Late);
             }
             snapshot = host.Publish(setup, roster);
             if (matrix)
@@ -147,6 +154,7 @@ internal static class Program
                 full = host.PublishFitment(setup, fitments);
                 travel = host.PublishTravel(setup, travelOffers);
                 power = host.PublishPower(setup, powerOffers);
+                lights = host.PublishRockLights(HostLights[step], lightOffers);
             }
             if (step == 3)
             {
@@ -156,6 +164,9 @@ internal static class Program
                     late.SubscribeFitment(lateSetup, full);
                     late.SubscribeTravel(lateSetup, travel);
                     late.SubscribePower(lateSetup, power);
+                    late.SubscribeRockLights(true, lights);
+                    Require(late.TryGetRockLights(Guest.Owner, Guest.Car) == GuestLights[step - 1] &&
+                        late.TryGetRockLights(Host.Owner, Host.Car) == HostLights[step], "Late guest missed lights");
                     Require(late.CanAdjustTravel && late.CanAdjustPower, "Late setup missing approval");
                 }
                 Require(late.TryGet(Guest.Owner, Guest.Car, out var observer) &&
@@ -178,6 +189,7 @@ internal static class Program
                 await output.WriteLineAsync(full).WaitAsync(Timeout);
                 await output.WriteLineAsync(travel).WaitAsync(Timeout);
                 await output.WriteLineAsync(power).WaitAsync(Timeout);
+                await output.WriteLineAsync(lights).WaitAsync(Timeout);
             }
             string? reply = await input.ReadLineAsync().WaitAsync(Timeout);
             Require(reply != null && reply.StartsWith("C4") && reply.Length == 58, $"Bad reply at step {step}");
@@ -204,6 +216,12 @@ internal static class Program
                     "Missing E1 engine offer");
                 powerOffers[Guest] = engine!;
                 host.PublishPower(setup, powerOffers);
+                var toggle = await input.ReadLineAsync().WaitAsync(Timeout);
+                Require(toggle is { Length: 44 } && toggle.StartsWith("R1", StringComparison.Ordinal), "Missing light toggle");
+                lightOffers[Guest] = toggle!;
+                host.PublishRockLights(HostLights[step], lightOffers);
+                Require(host.TryGetRockLights(Guest.Owner, Guest.Car) == GuestLights[step] &&
+                    host.TryGetRockLights(Late.Owner, Late.Car) == (step == 3), "Host saw wrong driver's lights");
                 Require(host.TryGet(Late.Owner, Late.Car, out var extra) == (step == 3) &&
                     extra == (step == 3 ? LateSetup : Stock), "Late join/reset fitment mismatch");
                 Require(host.TryGetTraction(Guest.Owner, Guest.Car, out var amount) && amount == GuestGrip[step] &&
@@ -217,7 +235,7 @@ internal static class Program
             Require(host.PeerCount == (step == 3 ? 2 : 1), "Unexpected roster");
             Console.WriteLine($"STEP {step} OK diameter/base host={setup.Diameter:F3}/{setup.Wheelbase:F3} " +
                 $"guest={remote.Diameter:F3}/{remote.Wheelbase:F3} travel={setup.Travel:P0}/{remote.Travel:P0} " +
-                $"power={setup.Power:P0}/{remote.Power:P0} peers={host.PeerCount}");
+                $"power={setup.Power:P0}/{remote.Power:P0} lights={HostLights[step]}/{GuestLights[step]} peers={host.PeerCount}");
         }
         if (matrix)
         {
@@ -226,7 +244,7 @@ internal static class Program
             var follower = new WheelWire(Host, Guest.Owner, Guest.Actor, 901);
             Require(follower.Subscribe(Extended, snapshot) == null && follower.SubscribeTraction(134, grip) == null &&
                 follower.SubscribeFitment(Extended, full) == null && follower.SubscribeTravel(Extended, travel) == null &&
-                follower.SubscribePower(Extended, power) == null,
+                follower.SubscribePower(Extended, power) == null && follower.SubscribeRockLights(false, lights) == null,
                 "Old authority survived migration");
             var next = await input.ReadLineAsync().WaitAsync(Timeout);
             var nextGrip = await input.ReadLineAsync().WaitAsync(Timeout);
@@ -235,7 +253,8 @@ internal static class Program
             var exact = follower.SubscribeFitment(Extended, await input.ReadLineAsync().WaitAsync(Timeout));
             var length = follower.SubscribeTravel(Extended, await input.ReadLineAsync().WaitAsync(Timeout));
             var engine = follower.SubscribePower(Extended, await input.ReadLineAsync().WaitAsync(Timeout));
-            Require(offer != null && adjust != null && exact != null && length != null && engine != null &&
+            var toggle = follower.SubscribeRockLights(false, await input.ReadLineAsync().WaitAsync(Timeout));
+            Require(offer != null && adjust != null && exact != null && length != null && engine != null && toggle != null &&
                 !follower.CanApplyLocal && !follower.CanAdjustTraction && !follower.CanExtendFitment &&
                 !follower.CanAdjustTravel && !follower.CanAdjustPower,
                 "New authority did not require fresh acknowledgement");
@@ -244,11 +263,14 @@ internal static class Program
             await output.WriteLineAsync(exact).WaitAsync(Timeout);
             await output.WriteLineAsync(length).WaitAsync(Timeout);
             await output.WriteLineAsync(engine).WaitAsync(Timeout);
+            await output.WriteLineAsync(toggle).WaitAsync(Timeout);
             follower.Subscribe(Extended, await input.ReadLineAsync().WaitAsync(Timeout));
             follower.SubscribeTraction(134, await input.ReadLineAsync().WaitAsync(Timeout));
             follower.SubscribeFitment(Extended, await input.ReadLineAsync().WaitAsync(Timeout));
             follower.SubscribeTravel(Extended, await input.ReadLineAsync().WaitAsync(Timeout));
             follower.SubscribePower(Extended, await input.ReadLineAsync().WaitAsync(Timeout));
+            follower.SubscribeRockLights(false, await input.ReadLineAsync().WaitAsync(Timeout));
+            Require(follower.TryGetRockLights(Guest.Owner, Guest.Car), "Missing migrated host lights");
             Require(follower.CanExtendFitment && follower.CanAdjustTravel && follower.CanAdjustPower &&
                 follower.TryGet(Guest.Owner, Guest.Car, out var after)
                 && after == LateSetup, "New host fitment missing after transfer");
@@ -277,6 +299,9 @@ internal static class Program
             var extension = guest.SubscribeFitment(ConsoleSetup(step), await input.ReadLineAsync().WaitAsync(Timeout));
             var suspension = guest.SubscribeTravel(ConsoleSetup(step), await input.ReadLineAsync().WaitAsync(Timeout));
             var power = guest.SubscribePower(ConsoleSetup(step), await input.ReadLineAsync().WaitAsync(Timeout));
+            var lights = guest.SubscribeRockLights(GuestLights[step], await input.ReadLineAsync().WaitAsync(Timeout));
+            Require(lights != null && guest.TryGetRockLights(Host.Owner, Host.Car) == HostLights[step] &&
+                guest.TryGetRockLights(Late.Owner, Late.Car) == (step == 3), "Guest saw wrong driver's lights");
             Require(power != null && guest.CanAdjustPower == (step > 0), "Power approval gate mismatch");
             Require(suspension != null && guest.CanAdjustTravel == (step > 0), "Travel approval gate mismatch");
             Require(extension != null && guest.CanExtendFitment == (step > 0), "Fitment approval gate mismatch");
@@ -297,6 +322,7 @@ internal static class Program
             await output.WriteLineAsync(extension).WaitAsync(Timeout);
             await output.WriteLineAsync(suspension).WaitAsync(Timeout);
             await output.WriteLineAsync(power).WaitAsync(Timeout);
+            await output.WriteLineAsync(lights).WaitAsync(Timeout);
         }
         var leader = new WheelWire(Guest, Guest.Owner, Guest.Actor, 902);
         await output.WriteLineAsync(leader.Publish(LateSetup, new())).WaitAsync(Timeout);
@@ -304,16 +330,20 @@ internal static class Program
         await output.WriteLineAsync(leader.PublishFitment(LateSetup, new Dictionary<WheelSeat,string>())).WaitAsync(Timeout);
         await output.WriteLineAsync(leader.PublishTravel(LateSetup, new Dictionary<WheelSeat,string>())).WaitAsync(Timeout);
         await output.WriteLineAsync(leader.PublishPower(LateSetup, new Dictionary<WheelSeat,string>())).WaitAsync(Timeout);
+        await output.WriteLineAsync(leader.PublishRockLights(true, new Dictionary<WheelSeat,string>())).WaitAsync(Timeout);
         var candidate = await input.ReadLineAsync().WaitAsync(Timeout);
         var grip = await input.ReadLineAsync().WaitAsync(Timeout);
         var exact = await input.ReadLineAsync().WaitAsync(Timeout);
         var length = await input.ReadLineAsync().WaitAsync(Timeout);
         var engine = await input.ReadLineAsync().WaitAsync(Timeout);
+        var toggle = await input.ReadLineAsync().WaitAsync(Timeout);
         string approvedSetup = leader.Publish(LateSetup, new() { (Host, candidate!) });
         string approvedGrip = leader.PublishTraction(186, new Dictionary<WheelSeat,string> { [Host] = grip! });
         string approvedFull = leader.PublishFitment(LateSetup, new Dictionary<WheelSeat,string> { [Host] = exact! });
         string approvedTravel = leader.PublishTravel(LateSetup, new Dictionary<WheelSeat,string> { [Host] = length! });
         string approvedPower = leader.PublishPower(LateSetup, new Dictionary<WheelSeat,string> { [Host] = engine! });
+        string approvedLights = leader.PublishRockLights(true, new Dictionary<WheelSeat,string> { [Host] = toggle! });
+        Require(!leader.TryGetRockLights(Host.Owner, Host.Car), "Former host lights should be off");
         Require(leader.TryGet(Host.Owner, Host.Car, out var after) && after == Extended,
             "Former host extended settings missing after transfer");
         Require(leader.TryGetTraction(Host.Owner, Host.Car, out var migrated) && migrated == 134,
@@ -323,6 +353,7 @@ internal static class Program
         await output.WriteLineAsync(approvedFull).WaitAsync(Timeout);
         await output.WriteLineAsync(approvedTravel).WaitAsync(Timeout);
         await output.WriteLineAsync(approvedPower).WaitAsync(Timeout);
+        await output.WriteLineAsync(approvedLights).WaitAsync(Timeout);
         string? extra = await input.ReadLineAsync().WaitAsync(Timeout);
         if (extra != "DONE")
         {

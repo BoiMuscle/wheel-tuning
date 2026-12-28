@@ -274,7 +274,87 @@ internal static class WireTests
         ExtendedFitment(Check);
         SuspensionTravel(Check);
         EnginePower(Check);
+        RockLights(Check);
         return checks;
+    }
+
+    private static void RockLights(Action<bool, string> check)
+    {
+        var h = new WheelSeat(8, 1, 90);
+        var a = new WheelSeat(5, 9, 95);
+        var b = new WheelSeat(3, 7, 96);
+        var host = new WheelWire(h, h.Owner, h.Actor, 123);
+        var guest = new WheelWire(a, h.Owner, h.Actor, 456);
+        var older = new WheelWire(b, h.Owner, h.Actor, 789);
+        var roster = new List<(WheelSeat Seat, string Value)>();
+        var toggles = new Dictionary<WheelSeat, string>();
+        var stock = WheelSettings.Default;
+        string first = host.Publish(stock, roster);
+        string lights = host.PublishRockLights(true, toggles);
+        check(lights == "L10000007B00000008000000010000005A0000007B01", "on fits in one byte with seat and session");
+        roster.Add((a, guest.Subscribe(stock, first)));
+        roster.Add((b, older.Subscribe(stock, first)));
+        check(guest.SubscribeRockLights(true, null) == null, "an old host needs no light offer");
+        string on = guest.SubscribeRockLights(true, lights);
+        check(on == "R10000007B00000005000000090000005F000001C801" && !guest.TryGetRockLights(h.Owner, h.Car),
+            "guest waits for owner and light acknowledgement");
+        toggles[a] = on;
+        string geometry = host.Publish(stock, roster);
+        string ack = host.PublishRockLights(true, toggles);
+        check(ack == lights + on[10..] && host.TryGetRockLights(a.Owner, a.Car) &&
+            !host.TryGetRockLights(a.Owner, b.Car) && !host.TryGetRockLights(b.Owner, b.Car), "per-seat visibility");
+        guest.Subscribe(stock, geometry);
+        check(guest.SubscribeRockLights(true, ack) == on && guest.TryGetRockLights(h.Owner, h.Car) &&
+            !guest.TryGetRockLights(a.Owner, a.Car) && !guest.TryGetRockLights(b.Owner, b.Car), "mixed-version roster");
+        check(ReferenceEquals(ack, host.PublishRockLights(true, toggles)), "idle lights reuse last snapshot");
+
+        string offOffer = guest.SubscribeRockLights(false, ack);
+        toggles[a] = offOffer;
+        string dark = host.PublishRockLights(false, toggles);
+        guest.SubscribeRockLights(false, dark);
+        check(!guest.TryGetRockLights(h.Owner, h.Car) && !host.TryGetRockLights(a.Owner, a.Car) &&
+            host.Publish(stock, roster) == geometry, "off is explicit without any change in fitment");
+
+        foreach (var bad in new[] { null, on[..^1], on + on[10..], "E1" + on[2..], on[..^2] + "02",
+            on[..^2] + "64", on[..^2] + "FF", on[..^2] + "ZZ", on[..^1] + "\0",
+            on[..2] + "00000009" + on[10..], on[..34] + "00000099" + on[42..] })
+        {
+            toggles[a] = bad;
+            check(host.PublishRockLights(true, toggles) == lights && !host.TryGetRockLights(a.Owner, a.Car) &&
+                host.TryGet(a.Owner, a.Car, out _), "unsupported or invalid light offer falls back to off");
+        }
+        toggles.Remove(a);
+        toggles[b] = on;
+        check(host.PublishRockLights(true, toggles) == lights, "a light offer cannot switch on someone else's wheels");
+        foreach (var bad in new[] { null, ack[..^1], ack + ack[44..], ack[..^2] + "02", "P1" + ack[2..],
+            ack[..10] + ack[44..] + ack[10..44], ack[..34] + "00000000" + ack[42..] })
+        {
+            check(guest.SubscribeRockLights(true, bad) == null && !guest.TryGetRockLights(h.Owner, h.Car) &&
+                guest.TryGet(h.Owner, h.Car, out _), "invalid lights cannot revoke wheel geometry");
+            check(guest.SubscribeRockLights(true, ack) == on && guest.TryGetRockLights(h.Owner, h.Car),
+                "valid light snapshot restores visibility");
+        }
+        foreach (var seat in new[] { a, a with { Car = 250 }, a with { Actor = 11 } })
+        {
+            var renewed = new WheelWire(seat, h.Owner, h.Actor, 999);
+            roster[0] = (seat, renewed.Subscribe(stock, geometry));
+            check(renewed.SubscribeRockLights(true, ack) == null && !renewed.TryGetRockLights(h.Owner, h.Car),
+                "rejoined guest cannot reuse the old acknowledgement");
+            string newRoster = host.Publish(stock, roster);
+            toggles[seat] = on;
+            check(host.PublishRockLights(true, toggles) == lights && !host.TryGetRockLights(seat.Owner, seat.Car),
+                "rejoined driver requires a new light state");
+            renewed.Subscribe(stock, newRoster);
+            toggles[seat] = renewed.SubscribeRockLights(true, lights);
+            renewed.SubscribeRockLights(true, host.PublishRockLights(true, toggles));
+            check(host.TryGetRockLights(seat.Owner, seat.Car) && renewed.TryGetRockLights(h.Owner, h.Car),
+                "new driver's light state is acknowledged");
+            toggles.Remove(seat);
+        }
+        roster.RemoveAt(0);
+        host.Publish(stock, roster);
+        check(host.PublishRockLights(false, toggles).Length == 44 && !host.TryGetRockLights(a.Owner, a.Car),
+            "departed vehicle's lights removed from the room");
     }
 
     private static void EnginePower(Action<bool, string> check)

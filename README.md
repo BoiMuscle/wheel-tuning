@@ -10,6 +10,8 @@ Use **Suspension travel** for rock crawling. The slider runs from **100%** (fitt
 
 For more pulling power, adjust **Engine power** in the same menu. It runs from **100%** of the vehicle’s fitted engine to **200%**, in one-point steps. Choose **Apply for free** to save it for that vehicle model.
 
+Press **3** on the top row while driving to toggle the **rock lights**. Small lamps near the wheels light the tires and the ground beside them. They start off when you switch vehicles.
+
 Press **2** anywhere in the driving view to adjust tire traction from **100% to 200%**. Drag for an immediate change, press **Home** for normal grip, and press **2** again to close and save. [Player guide](work/WheelTuning/README.md) · [Traction measurements](work/WheelTuning/TRACTION.md)
 
 ## Develop on a branch
