@@ -8,13 +8,13 @@ New-Item -ItemType Directory -Path $build -Force | Out-Null
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 $catalog = Join-Path $root 'WheelPayload.tsv'
 if ((Get-FileHash -LiteralPath $catalog).Hash -ne '0901C2EDA2C10265BDB1F8BC3CF7CA42143399FC98B8CC524E8ACC42D14C2978') {
-    throw 'Uninstaller file catalog differs from the verified 1.8.0 release files.'
+    throw 'Uninstaller file catalog differs from the verified 1.9.0 release files.'
 }
 $manifest = Join-Path $build 'uninstall.manifest'
 $xml = [IO.File]::ReadAllText((Join-Path $shared 'setup.manifest')).Replace('WheelTuning.Setup','WheelTuning.Uninstall')
 $xml = $xml.Replace('</windowsSettings>','<longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware></windowsSettings>')
 [IO.File]::WriteAllText($manifest,$xml)
-$exe = Join-Path $build 'Wheel-Tuning-1.8.0-Uninstall.exe'
+$exe = Join-Path $build 'Wheel-Tuning-1.9.0-Uninstall.exe'
 $argsCsc = @('/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/langversion:5', '/utf8output',
     '/warnaserror+', '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', '/r:System.IO.Compression.dll',
     '/r:System.IO.Compression.FileSystem.dll', "/out:$exe", "/win32manifest:$manifest",

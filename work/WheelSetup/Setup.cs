@@ -11,8 +11,8 @@ using System.Windows.Forms;
 [assembly: AssemblyTitle("Wheel Tuning Setup")]
 [assembly: AssemblyDescription("Installs Wheel Tuning for over the hill on Windows")]
 [assembly: AssemblyProduct("Wheel Tuning")]
-[assembly: AssemblyVersion("1.8.0.0")]
-[assembly: AssemblyFileVersion("1.8.0.0")]
+[assembly: AssemblyVersion("1.9.0.0")]
+[assembly: AssemblyFileVersion("1.9.0.0")]
 
 namespace WheelSetup
 {
@@ -59,7 +59,7 @@ namespace WheelSetup
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             AddText("Wheel Tuning", 24, true, Ink, new Rectangle(26, 16, 530, 48));
-            AddText("Version 1.8.0 for over the hill", 11, false, Muted, new Rectangle(29, 66, 520, 25));
+            AddText("Version 1.9.0 for over the hill", 11, false, Muted, new Rectangle(29, 66, 520, 25));
             AddRule(105);
             AddText("Game folder", 11, true, Ink, new Rectangle(29, 120, 420, 25));
             path.SetBounds(30, 150, 420, 30);
@@ -205,8 +205,8 @@ namespace WheelSetup
                 var reporter = new Progress<string>(message => { if (working) status.Text = message; });
                 await Task.Run(() => InstallCore.Install(game, ((IProgress<string>)reporter).Report));
                 complete = true;
-                status.Text = "Wheel Tuning 1.8.0 is installed.";
-                detail.Text = "Start the game through Steam. For co-op, enable Allow Mods and use Wheel Tuning 1.8.0 on both PCs.";
+                status.Text = "Wheel Tuning 1.9.0 is installed.";
+                detail.Text = "Start the game through Steam. For co-op, enable Allow Mods and use Wheel Tuning 1.9.0 on both PCs.";
                 action.Text = "Play in Steam";
             }
             catch (Exception error)

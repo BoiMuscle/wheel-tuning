@@ -14,5 +14,6 @@
     <Compile Include="..\WheelTuning\SuspensionTravel.cs" Link="SuspensionTravel.cs" />
     <Compile Include="..\WheelTuning\EnginePower.cs" Link="EnginePower.cs" />
     <Compile Include="..\WheelTuning\WheelPower.cs" Link="WheelPower.cs" />
+    <Compile Include="..\WheelTuning\RockLightPlacement.cs" Link="RockLightPlacement.cs" />
   </ItemGroup>
 </Project>

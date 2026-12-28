@@ -170,6 +170,7 @@ internal sealed class WheelGeometry
         public VPFunselektor3DRaycastWheelCollider ray;
         public VPStandardWheelCollider standard;
         public VPFunselektor3DWheelCollider solid;
+        public WheelTransformUpdater updater;
         public Transform wheel, pivot, trax;
         public float offsetX, radius, width, inertia;
         public FittedAxle axle;
@@ -401,6 +402,18 @@ internal sealed class WheelGeometry
         return true;
     }
 
+    internal bool ReadLightMounts(RockLights lights)
+    {
+        if (!Capture(visualsOnly: true)) return false;
+        foreach (var c in corners)
+            lights.Add(c.pivot, c.wheel, c.collider, c.offsetX, c.axle.FromMidpoint, c.width,
+                WidthAxis(car.transform, c.wheel), c.updater);
+        return true;
+    }
+
+    internal bool LightMountsChanged() => hasPhysics ? ReplacedWheel() :
+        vehicle && vehicle.initialized && vehicle.wheelState?.Length >= 4;
+
     private bool Capture(bool visualsOnly = false)
     {
         corners.Clear();
@@ -446,6 +459,7 @@ internal sealed class WheelGeometry
                 corners.Add(c);
             }
             if (c == null) continue;
+            c.updater = updater;
             if (updater.traxColliderGameObject) c.trax = updater.traxColliderGameObject.transform;
             var corner = updater.GetWheelCornerFromHierarchy(target);
             if (corner != WheelTransformUpdater.WheelCorner.Unknown)

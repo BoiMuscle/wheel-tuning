@@ -37,6 +37,7 @@ internal static class PanelTests
         }
         void One() => Tick(k => k.digit1Key.wasPressedThisFrame = true);
         void Two() => Tick(k => k.digit2Key.wasPressedThisFrame = true);
+        void Three() => Tick(k => k.digit3Key.wasPressedThisFrame = true);
         void Right(float seconds = .5f) => Tick(k => k.rightArrowKey.isPressed = true, seconds);
         void Apply() => Tick(k => k.ctrlKey.isPressed = k.f10Key.wasPressedThisFrame = true);
         void MouseAt(float x, float y, bool down)
@@ -62,6 +63,21 @@ internal static class PanelTests
                 r.y >= label.y && r.y + r.height <= label.y + label.height);
         }
 
+        int lightPresses = 0;
+        panel.ToggleRockLights = () => lightPresses++;
+        Three();
+        Check(lightPresses == 0, "3 needs driving access");
+        panel.RockLightsAvailable = true;
+        Three();
+        Tick(k => k.digit3Key.isPressed = true);
+        Check(lightPresses == 1 && !panel.IsOpen && !panel.TractionOpen && !Cursor.visible,
+            "3 works off the tarp without opening a panel or repeating while held");
+        Three();
+        Check(lightPresses == 2, "second press can switch lights off");
+        Application.isFocused = false;
+        Three();
+        Application.isFocused = true;
+        Check(lightPresses == 2, "ignore 3 when unfocused");
         Check(panel.TractionPercent == 100, "starts at 100%");
         panel.TractionPercent = int.MaxValue;
         Check(panel.TractionPercent == 200, "clamps above maximum");
@@ -76,15 +92,21 @@ internal static class PanelTests
         Check(GUI.labels.Count == 0, "no driving HUD while closed");
         EventSystem.current = new EventSystem { currentSelectedGameObject = new GameObject() };
         EventSystem.current.currentSelectedGameObject.component = new UnityEngine.UI.InputField { isFocused = true };
+        Three();
+        Check(lightPresses == 2, "ignore 3 in text fields");
         Two();
         Check(!panel.TractionOpen, "ignore 2 in text field");
         EventSystem.current.currentSelectedGameObject.component = new Il2CppTMPro.TMP_InputField { isFocused = true };
+        Three();
+        Check(lightPresses == 2, "ignore 3 in TextMeshPro fields");
         Two();
         Check(!panel.TractionOpen, "ignore 2 in TextMeshPro field");
         EventSystem.current = null;
         Two();
         Check(panel.TractionOpen && !panel.IsOpen && Cursor.visible && Cursor.lockState == CursorLockMode.None,
             "2 opens off the tarp and captures the cursor");
+        Three();
+        Check(lightPresses == 2 && panel.TractionOpen, "3 leaves the traction panel alone");
         Check(GUI.labels.ContainsKey("Tire grip") && !GUI.labels.ContainsKey("Tire diameter") &&
             !GUI.labels.ContainsKey("Suspension travel") && !GUI.labels.ContainsKey("Illustrative range") &&
             !GUI.labels.ContainsKey("Engine power"),
@@ -134,6 +156,8 @@ internal static class PanelTests
 
         panel.HasVehicle = true;
         One();
+        Three();
+        Check(lightPresses == 2 && panel.IsOpen, "3 leaves a mechanic draft alone");
         Right();
         Check(panel.TryPreview(out var draft) && draft.Diameter == 1.01f && panel.Diameter == 1,
             "mechanic draft remains separate from installed values");

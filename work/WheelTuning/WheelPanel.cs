@@ -62,6 +62,8 @@ namespace WheelTuning
         }
         internal bool TractionOpen { get; private set; }
         internal Action TractionClosed { get; set; }
+        internal bool RockLightsAvailable { get; set; }
+        internal Action ToggleRockLights { get; set; }
         private bool AnyOpen => IsOpen || TractionOpen;
         internal string NetworkStatus { get; set; } = "";
         internal Func<WheelSettings, bool> TryApply { get; set; }
@@ -228,7 +230,7 @@ namespace WheelTuning
                 return;
             }
             if (!HasVehicle) Close();
-            if (!HasVehicle && !TractionAvailable) return;
+            if (!HasVehicle && !TractionAvailable && !RockLightsAvailable) return;
             try { HandleInput(); }
             catch { CloseActive(); throw; }
         }
@@ -258,6 +260,11 @@ namespace WheelTuning
                 if (EditingText()) return;
                 if (TractionOpen) CloseTraction();
                 else OpenTraction();
+                return;
+            }
+            if (RockLightsAvailable && !AnyOpen && keys != null && keys.digit3Key.wasPressedThisFrame && !EditingText())
+            {
+                ToggleRockLights?.Invoke();
                 return;
             }
             if (!AnyOpen && !LauncherVisible) return;
